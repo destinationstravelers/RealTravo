@@ -157,9 +157,9 @@ export default function Explore({ navigation, route, onInitialLoadComplete }) {
     let query = supabase.from('listing_cards').select('*').order('is_prioritized', { ascending: false }).order('rating_avg', { ascending: false })
       .range(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE);
     if (cat === 'accommodation') query = query.or('category.eq.airbnb,accommodation_available.eq.true').neq('category', 'attraction');
-    else if (cat === 'activity') query = query.in('category', ['activity', 'attraction']);
+    else if (cat === 'activity') query = query.eq('category', 'activity');
     else if (cat === 'hotel') query = query.eq('category', 'hotel');
-    else if (cat === 'campsite') query = query.in('category', ['campsite', 'resort']);
+    else if (cat === 'campsite') query = query.eq('category', 'campsite');
     else if (cat) query = query.eq('category', cat);
     if (q.trim()) { const t = q.trim().replace(/[,()%]/g, ' '); query = query.or(`title.ilike.%${t}%,region.ilike.%${t}%,country.ilike.%${t}%,location_name.ilike.%${t}%`); }
     try {
@@ -233,9 +233,9 @@ export default function Explore({ navigation, route, onInitialLoadComplete }) {
     if (top === null) return railSkeleton('Top rated', 'star');
     if (cat) {
       const d = top.filter((x) => cat === 'activity'
-        ? ['activity', 'attraction'].includes(x.category)
+        ? x.category === 'activity'
         : cat === 'hotel' ? x.category === 'hotel'
-        : cat === 'campsite' ? ['campsite', 'resort'].includes(x.category)
+        : cat === 'campsite' ? x.category === 'campsite'
           : cat === 'accommodation' ? x.category === 'airbnb' || x.accommodation_available
             : x.category === cat).slice(0, 10);
       const title = `Top rated ${tr(cat)}${suffix}`;
@@ -245,9 +245,9 @@ export default function Explore({ navigation, route, onInitialLoadComplete }) {
       {top.length > 0 ? rail(`Top rated${suffix}`, 'star', top.slice(0, 10)) : railSkeleton(`Top rated${suffix}`, 'star')}
       {CATS.map((c) => {
         const d = top.filter((x) => c.key === 'activity'
-          ? ['activity', 'attraction'].includes(x.category)
+          ? x.category === 'activity'
           : c.key === 'hotel' ? x.category === 'hotel'
-          : c.key === 'campsite' ? ['campsite', 'resort'].includes(x.category)
+          : c.key === 'campsite' ? x.category === 'campsite'
             : c.key === 'accommodation' ? x.category === 'airbnb' || x.accommodation_available
               : x.category === c.key).slice(0, 10);
         const title = `${tr(c.key)} · top rated${suffix}`;

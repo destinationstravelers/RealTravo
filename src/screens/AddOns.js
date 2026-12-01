@@ -20,8 +20,9 @@ const GROUPS = {
   all: { label: '🌍 All', cats: ['hotel', 'resort', 'campsite', 'attraction', 'airbnb', 'activity', 'event', 'guide'] },
   stopover: { label: '🛑 Stopover', cats: ['activity', 'campsite'] },
   stay: { label: '🛏️ Stays & accommodation', cats: ['hotel', 'resort', 'campsite', 'airbnb'] },
-  facilities: { label: '🏕️ Facilities', cats: ['hotel', 'resort', 'campsite', 'activity'] },
-  activities: { label: '🎯 Activities & attractions', cats: ['activity', 'attraction', 'guide', 'event'] },
+  facilities: { label: '🏕️ Facilities', cats: ['hotel', 'resort', 'campsite', 'attraction', 'activity'] },
+  activities: { label: '🎯 Activities', cats: ['activity', 'guide', 'event'] },
+  attraction: { label: '📷 Attractions', cats: ['attraction'] },
 };
 const GAP = 30; // minutes between add-ons
 const PAGE_SIZE = 8;
@@ -36,6 +37,28 @@ export default function AddOns({ route, navigation }) {
   const contactPhone = draft?.contactPhone || main?.contact_phone || profile?.phone || null;
   const contactEmail = session?.user?.email || session?.user?.user_metadata?.email || null;
   const guests = draft?.guests || main.guests; const date = draft?.start || main.start_date; const endDate = draft?.end || main.end_date; const nights = draft?.days || main.nights || 1;
+  const guestFields = {
+    adults: draft?.adults ?? main?.adults ?? guests,
+    children: draft?.children ?? main?.children ?? 0,
+    local_adults: draft?.localAdults ?? main?.local_adults ?? 0,
+    local_children: draft?.localChildren ?? main?.local_children ?? 0,
+    foreign_adults: draft?.foreignAdults ?? main?.foreign_adults ?? 0,
+    foreign_children: draft?.foreignChildren ?? main?.foreign_children ?? 0,
+  };
+  const hasGuestBreakdown = ['hotel', 'resort', 'campsite', 'attraction'].includes(listing.category);
+  const audienceGuests = {
+    adult: guestFields.adults,
+    child: guestFields.children,
+    foreigner: guestFields.foreign_adults + guestFields.foreign_children,
+    resident: guestFields.local_adults + guestFields.local_children,
+    local_adult: guestFields.local_adults,
+    local_child: guestFields.local_children,
+    foreign_adult: guestFields.foreign_adults,
+    foreign_child: guestFields.foreign_children,
+  };
+  const lineItemQuantity = (price) => hasGuestBreakdown && price.unit === 'per_person' && audienceGuests[price.audience] != null
+    ? audienceGuests[price.audience]
+    : guests;
   const mainTime = draft?.time || (main?.start_time ? main.start_time.slice(0, 5) : '10:00');
   const useBalance = draft?.useBalance;
   const t = draft ? draft.transfer : (main?.pickup_time ? { pickupTime: main.pickup_time.slice(0, 5), returnDate: main.return_date || null, returnTime: main.return_time ? main.return_time.slice(0, 5) : null } : null);
@@ -60,7 +83,7 @@ export default function AddOns({ route, navigation }) {
     const { data: prices, error: priceError } = await supabase.from('listing_prices').select('*').eq('listing_id', l.id);
     if (priceError) return Alert.alert('Could not load add-on', priceError.message);
     const activePrices = (prices || []).filter((p) => p.is_available !== false
-      && !(l.category === 'attraction' && ['room', 'facility'].includes(p.kind)));
+      && !(l.category === 'attraction' && p.kind === 'room'));
     const { data: info, error: infoError } = await supabase.from('listings').select('id,title,category,opening_hours,event_date,schedule_type,starts_on,ends_on,open_time,duration_minutes,accommodation_available,pickup_times,meeting_point,meeting_point_lat,meeting_point_lng,pickup_from_guest_location').eq('id', l.id).single();
     if (infoError) return Alert.alert('Could not load add-on', infoError.message);
     const ev = info && (info.category === 'event' || info.schedule_type === 'one_time') && info.event_date ? new Date(info.event_date) : null;
@@ -98,7 +121,7 @@ export default function AddOns({ route, navigation }) {
         : [...item.items, price];
     return { ...c, [id]: { ...item, items, ...(price.kind === 'room' ? { rooms: Math.max(1, Math.ceil(guests / (Number(price.max_guests) || 1))) } : {}) } };
   });
-  const lineTotal = (c) => c.items.reduce((s, p) => s + Number(p.price) * (p.kind === 'room' ? c.rooms : p.unit === 'per_group' ? 1 : guests) * (['per_night', 'per_day'].includes(p.unit) ? c.nights : 1), 0);
+  const lineTotal = (c) => c.items.reduce((s, p) => s + Number(p.price) * (p.kind === 'room' ? c.rooms : p.unit === 'per_group' ? 1 : lineItemQuantity(p)) * (['per_night', 'per_day'].includes(p.unit) ? c.nights : 1), 0);
   const extras = Object.values(chosen);
   const extrasTotal = extras.reduce((s, c) => s + lineTotal(c), 0);
   const transferPrice = t?.price || 0;
@@ -159,7 +182,8 @@ export default function AddOns({ route, navigation }) {
       let pkg = null;
       if (needPkg) {
         let pickAt = null; if (t) { const [h, m] = t.pickupTime.split(':').map(Number); const pt = new Date(`${date}T00:00:00`); pt.setHours(h, m, 0, 0); pickAt = pt.toISOString(); }
-        const r = await supabase.from('trip_packages').insert({ user_id: session.user.id, people: guests, start_date: date, end_date: endDate, contact_phone: contactPhone, contact_email: contactEmail,
+        const r = await supabase.from('trip_packages').insert({ user_id: session.user.id, people: guests, adults: guestFields.adults, children: guestFields.children,
+          start_date: date, end_date: endDate, contact_phone: contactPhone, contact_email: contactEmail,
           trip_type: t?.tripType || null,
           pickup_location: t?.pickup?.label || null, pickup_lat: t?.pickup?.lat ?? null, pickup_lng: t?.pickup?.lng ?? null, pickup_time: pickAt,
           dropoff_location: t?.dropoff?.label || null, dropoff_lat: t?.dropoff?.lat ?? null, dropoff_lng: t?.dropoff?.lng ?? null,
@@ -169,7 +193,7 @@ export default function AddOns({ route, navigation }) {
       }
       let mainRow = main;
       if (draft) {
-        const r = await supabase.from('bookings').insert({ user_id: session.user.id, listing_id: listing.id, package_id: pkg?.id || null, urgent: draft.urgent, guests, start_date: date, end_date: endDate, nights,
+        const r = await supabase.from('bookings').insert({ user_id: session.user.id, listing_id: listing.id, package_id: pkg?.id || null, urgent: draft.urgent, guests, ...guestFields, start_date: date, end_date: endDate, nights,
           start_time: mainTime + ':00', note: draft.note, contact_phone: contactPhone, contact_email: contactEmail, subtotal: draft.subtotal, discount: draft.discount, total: draft.total,
           // pickup, drop-off and return are saved on the main booking only
           trip_type: t?.tripType || null,
@@ -190,7 +214,7 @@ export default function AddOns({ route, navigation }) {
       }
       for (const c of extras) {
         const total = lineTotal(c); const end = c.nights > 1 ? addDays(c.date, c.nights - 1) : c.date;
-        const r = await supabase.from('bookings').insert({ user_id: session.user.id, listing_id: c.l.id, package_id: pkg.id, parent_booking_id: mainRow.id, guests, start_date: c.date, end_date: end, nights: c.nights,
+        const r = await supabase.from('bookings').insert({ user_id: session.user.id, listing_id: c.l.id, package_id: pkg.id, parent_booking_id: mainRow.id, guests, ...guestFields, start_date: c.date, end_date: end, nights: c.nights,
           start_time: c.meetingMode === 'pickup' ? (c.pickupTime || c.time) + ':00' : c.time + ':00',
           pickup_location: c.meetingMode === 'pickup' ? c.pickupPoint?.label || null : c.meetingPoint,
           pickup_lat: c.meetingMode === 'pickup' ? c.pickupPoint?.lat ?? null : c.meetingLat,
@@ -199,12 +223,15 @@ export default function AddOns({ route, navigation }) {
           meeting_point: c.meetingMode === 'pickup' ? c.pickupPoint?.label || null : c.meetingPoint,
           contact_phone: contactPhone, contact_email: contactEmail, subtotal: total, total }).select().single();
         if (r.error) throw r.error;
-        const bookingItems = await supabase.from('booking_items').insert(c.items.map((p) => {
-          const quantity = p.kind === 'room' ? c.rooms : p.unit === 'per_group' ? 1 : guests;
+        const itemRows = c.items.map((p) => {
+          const quantity = p.kind === 'room' ? c.rooms : p.unit === 'per_group' ? 1 : lineItemQuantity(p);
           return { booking_id: r.data.id, price_id: p.id, label: p.label, quantity, unit_price: p.price,
             amount: Number(p.price) * quantity * (['per_night', 'per_day'].includes(p.unit) ? c.nights : 1) };
-        }));
-        if (bookingItems.error) throw bookingItems.error;
+        }).filter((item) => item.quantity > 0);
+        if (itemRows.length) {
+          const bookingItems = await supabase.from('booking_items').insert(itemRows);
+          if (bookingItems.error) throw bookingItems.error;
+        }
       }
       if (!payNow) { Alert.alert('Booking pending', 'Open My bookings → Pending and tap Pay now to complete your booking before it expires.'); toTrips(); return; }
       choosePayment(navigation, pkg

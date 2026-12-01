@@ -4,7 +4,7 @@ import { useFocusEffect } from '@react-navigation/native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../lib/AuthContext';
-import { chooseAndUploadDocument, takeSelfie } from '../../lib/upload';
+import { chooseAndUploadDocument, chooseAndUploadImage, pickAndUploadImagePrivate, takeSelfie } from '../../lib/upload';
 import { getPosition, reverseInfo, matchRegion } from '../../lib/geo';
 import { pickLocation } from '../../lib/pickBus';
 import { Btn, Input, Label, Chip, Muted, Card } from '../../components/ui';
@@ -24,12 +24,16 @@ const TYPES = [
   { key: 'campsite', label: 'Campsite', docs: 'full', multi: false, events: true,
     help: 'You can list one campsite. Once it is approved, you can add accommodation and multiple events at that venue. TRA and a business registration document are required.' },
   { key: 'attraction', label: 'Attraction', docs: 'full', multi: false, events: true,
-    help: 'You can list one attraction. Once it is approved, you can add accommodation and multiple events at that venue. TRA and a business registration document are required.' },
+    help: 'You can list one attraction with facilities and ticket options, but not accommodation. Once approved, you can add multiple events at that venue. TRA and a business registration document are required.' },
   { key: 'airbnb', label: 'Airbnb', docs: 'none', multi: true, events: false,
     help: 'List as many Airbnb stays as you like, each with its own details. No business documents are needed beyond your verified ID. Airbnb hosts cannot host events or activities.' },
 ];
 const DOC_TYPES = [['national_id', 'National ID'], ['passport', 'Passport'], ['driving_licence', 'Driving licence']];
 const STAY_TYPES = ['Entire home', 'Apartment', 'Private room', 'Villa / cottage', 'Other'];
+const normalizePhone = (value) => {
+  const digits = String(value || '').replace(/\D/g, '');
+  return digits ? `+${digits}` : null;
+};
 
 // Use this in ListingForm / HostHome to hide the "event" and "activity" options for Airbnb hosts
 export const canHostEvents = (category) => !!TYPES.find((t) => t.key === category)?.events;
@@ -55,6 +59,7 @@ export default function ProviderRegister({ navigation }) {
   const country = profile?.country || '';   // the host's country is ALWAYS the profile country
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [uploadingImage, setUploadingImage] = useState(null);
   const [ver, setVer] = useState(null);           // host_verifications row (identity)
   const [existing, setExisting] = useState([]);   // providers rows (host types already submitted)
   const [cat, setCat] = useState(null);           // chosen host type (null until picked)
@@ -103,7 +108,42 @@ export default function ProviderRegister({ navigation }) {
     supabase.from('cities').select('name, countries!inner(name)').eq('countries.name', country).eq('active', true).order('name').then(({ data }) => setCities((data || []).map((r) => r.name)));
   }, [country]);
 
-  const up = (k, bucket) => async () => { try { const p = await chooseAndUploadDocument(session.user.id, bucket, 'id'); if (p) setId((x) => ({ ...x, [k]: p })); } catch (e) { Alert.alert('Upload failed', e.message); } };
+  const up = (k, bucket) => async () => {
+    if (uploadingImage) return;
+    setUploadingImage(`id-${k}`);
+    try {
+      const p = await chooseAndUploadImage(session.user.id, bucket, 'id');
+      if (p) setId((x) => ({ ...x, [k]: p }));
+    } catch (e) {
+      Alert.alert('Upload failed', e.message);
+    } finally {
+      setUploadingImage(null);
+    }
+  };
+  const uploadSelfie = async () => {
+    if (uploadingImage) return;
+    setUploadingImage('selfie-upload');
+    try {
+      const p = await pickAndUploadImagePrivate(session.user.id, 'host-verification', 'selfie');
+      if (p) setId((x) => ({ ...x, selfie: p }));
+    } catch (e) {
+      Alert.alert('Selfie upload failed', e.message);
+    } finally {
+      setUploadingImage(null);
+    }
+  };
+  const captureSelfie = async () => {
+    if (uploadingImage) return;
+    setUploadingImage('selfie-camera');
+    try {
+      const p = await takeSelfie(session.user.id);
+      if (p) setId((x) => ({ ...x, selfie: p }));
+    } catch (e) {
+      Alert.alert('Selfie', e.message);
+    } finally {
+      setUploadingImage(null);
+    }
+  };
 
   // ---------- Stage 1: identity ----------
   const submitIdentity = async () => {
@@ -150,20 +190,34 @@ export default function ProviderRegister({ navigation }) {
     if (cities.length && !f.city) return Alert.alert('Choose the city');
     if (f.lat == null) return Alert.alert('Select the region on the map', 'Use your location or pick it on the map.');
     if (regions.length && !f.region) return Alert.alert('Choose the region');
-    if (!f.contact_phone) return Alert.alert('Add a contact phone number');
-    if (needs && (!f.registration_number || !f.tra_number || !tra || !doc)) return Alert.alert('TRA number, a photo of the TRA certificate, registration number and registration document are required for this type');
-    if (type.docs === 'reg' && (!f.registration_number || !doc)) return Alert.alert('Business registration', 'A company needs its registration number and registration document.');
+    if (!f.contact_phone.trim()) return Alert.alert('Add a contact phone number');
+    if (needs && (!f.registration_number.trim() || !f.tra_number.trim() || !tra || !doc)) return Alert.alert('TRA number, a photo of the TRA certificate, registration number and registration document are required for this type');
+    if (type.docs === 'reg' && (!f.registration_number.trim() || !doc)) return Alert.alert('Business registration', 'A company needs its registration number and registration document.');
     setBusy(true);
     const details = cat === 'airbnb' ? {
       property_type: ab.property_type, description: ab.description.trim(), bedrooms: Number(ab.bedrooms) || 0, beds: Number(ab.beds) || 0,
       bathrooms: Number(ab.bathrooms) || 0, max_guests: Number(ab.max_guests), price_per_night: Number(ab.price_per_night), house_rules: ab.house_rules.trim(),
     } : null;
     // country is always the profile country, so every listing matches the host's country
-    const { error } = await supabase.from('providers').insert({ ...f, country, contact_whatsapp: sameWa ? f.contact_phone : f.contact_whatsapp, user_id: session.user.id, category: cat,
-      registration_document_url: needsReg ? doc : null, tra_number: needs ? f.tra_number : null, tra_image_path: needs ? tra : null, registration_number: needsReg ? f.registration_number : null,
+    const contactPhone = normalizePhone(f.contact_phone);
+    const { error } = await supabase.from('providers').insert({ ...f, business_name: f.business_name.trim(), country,
+      contact_email: f.contact_email.trim().toLowerCase() || null, contact_phone: contactPhone,
+      contact_whatsapp: sameWa ? contactPhone : normalizePhone(f.contact_whatsapp),
+      user_id: session.user.id, category: cat,
+      registration_document_url: needsReg ? doc : null, tra_number: needs ? f.tra_number.trim() : null, tra_image_path: needs ? tra : null,
+      registration_number: needsReg ? f.registration_number.trim() : null,
       details });
     setBusy(false);
-    if (error) return Alert.alert('Error', error.message);
+    if (error) {
+      if (error.code === '23505') {
+        const detail = error.message || '';
+        const field = detail.includes('providers_contact_email_once') ? 'email'
+          : detail.includes('providers_contact_phone_once') ? 'phone number'
+            : detail.includes('providers_registration_number_once') ? 'registration number' : null;
+        if (field) return Alert.alert('Already in use', `This ${field} is already registered to another host. Please use a different ${field}.`);
+      }
+      return Alert.alert('Error', error.message);
+    }
     Alert.alert('Submitted', 'Our team will verify your business. You will be notified.');
     navigation.goBack();
   };
@@ -204,9 +258,26 @@ export default function ProviderRegister({ navigation }) {
       <Label>Legal name (as on your ID)</Label><Input value={id.legal_name} onChangeText={(v) => setId({ ...id, legal_name: v })} />
       <Label>Document type</Label>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>{DOC_TYPES.map(([k, l]) => <View key={k} style={{ marginBottom: 6 }}><Chip label={l} active={id.document_type === k} onPress={() => setId({ ...id, document_type: k })} /></View>)}</View>
-      <Btn kind="ghost" title={id.front ? '✅ ID front uploaded' : '📎 Upload ID (front)'} onPress={up('front', 'host-verification')} />
-      <Btn kind="ghost" title={id.back ? '✅ ID back uploaded' : '📎 Upload ID (back, if any)'} onPress={up('back', 'host-verification')} />
-      <Btn kind="ghost" title={id.selfie ? '✅ Selfie taken' : '🤳 Take a selfie'} onPress={async () => { try { const p = await takeSelfie(session.user.id); if (p) setId((x) => ({ ...x, selfie: p })); } catch (e) { Alert.alert('Selfie', e.message); } }} />
+      <Card style={{ marginHorizontal: 0, marginTop: 10 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 4 }}>
+          <MaterialCommunityIcons name="card-account-details-outline" size={22} color="#2563EB" />
+          <Text style={{ fontSize: 16, fontWeight: '800', marginLeft: 8 }}>ID photos</Text>
+        </View>
+        <Muted>Upload a clear image or take a photo. Images only; PDF files are not accepted.</Muted>
+        <Btn kind="ghost" disabled={!!uploadingImage} title={uploadingImage === 'id-front' ? 'Uploading ID front…' : id.front ? '✅ ID front photo ready · change' : 'Upload ID front photo'} onPress={up('front', 'host-verification')} />
+        <Btn kind="ghost" disabled={!!uploadingImage} title={uploadingImage === 'id-back' ? 'Uploading ID back…' : id.back ? '✅ ID back photo ready · change' : 'Upload ID back photo (optional)'} onPress={up('back', 'host-verification')} />
+        {(uploadingImage === 'id-front' || uploadingImage === 'id-back') && <ActivityIndicator color="#2563EB" style={{ marginVertical: 8 }} />}
+      </Card>
+      <Card style={{ marginHorizontal: 0 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 4 }}>
+          <MaterialCommunityIcons name="face-recognition" size={22} color="#2563EB" />
+          <Text style={{ fontSize: 16, fontWeight: '800', marginLeft: 8 }}>Selfie photo</Text>
+        </View>
+        <Muted>Upload a clear selfie from your photos, or take one now. Images only; PDF files are not accepted.</Muted>
+        <Btn kind="ghost" disabled={!!uploadingImage} title={uploadingImage === 'selfie-upload' ? 'Uploading selfie…' : id.selfie ? '✅ Selfie photo ready · change' : 'Upload selfie photo'} onPress={uploadSelfie} />
+        <Btn disabled={!!uploadingImage} title={uploadingImage === 'selfie-camera' ? 'Taking selfie…' : 'Take a selfie'} onPress={captureSelfie} />
+        {(uploadingImage === 'selfie-upload' || uploadingImage === 'selfie-camera') && <ActivityIndicator color="#2563EB" style={{ marginVertical: 8 }} />}
+      </Card>
       <Label>Street address</Label><Input value={id.street_address} onChangeText={(v) => setId({ ...id, street_address: v })} />
       <Label>City</Label><Input value={id.city} onChangeText={(v) => setId({ ...id, city: v })} />
       <Btn title={busy ? 'Submitting…' : 'Submit for verification'} onPress={busy ? () => {} : submitIdentity} />

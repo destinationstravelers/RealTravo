@@ -1,6 +1,6 @@
-// init-payment: starts a Paystack (card / M-Pesa), Stripe (Google Pay) or account-balance payment.
+// init-payment: starts a Paystack (card / M-Pesa) or account-balance payment.
 // Amounts are ALWAYS computed server-side from the database.
-// Secrets: PAYSTACK_SECRET_KEY, STRIPE_SECRET_KEY, STRIPE_MERCHANT_COUNTRY.
+// Secret: PAYSTACK_SECRET_KEY.
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
 const cors = {
@@ -25,10 +25,6 @@ const errText = (e: unknown) => {
   if (o?.message) return `${o.message}${o.details ? ` (${o.details})` : ''}`;
   return JSON.stringify(e);
 };
-
-const zeroDecimalCurrencies = new Set([
-  'BIF', 'CLP', 'DJF', 'GNF', 'JPY', 'KMF', 'KRW', 'MGA', 'PYG', 'RWF', 'UGX', 'VND', 'VUV', 'XAF', 'XOF', 'XPF',
-]);
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
@@ -59,7 +55,7 @@ Deno.serve(async (req) => {
     const { data: settings } = await admin.from('app_settings').select('*').eq('id', 1).maybeSingle();
     const { data: profile } = await admin.from('profiles').select('country').eq('id', user.id).maybeSingle();
 
-    if (!['card', 'mpesa', 'google_pay', 'balance'].includes(paymentMethod)) {
+    if (!['card', 'mpesa', 'balance'].includes(paymentMethod)) {
       return fail('Choose a supported payment method');
     }
     if (paymentMethod === 'balance' && purpose !== 'booking') {
@@ -152,64 +148,7 @@ Deno.serve(async (req) => {
       }
     }
 
-    // 4a. Google Pay through Stripe
-    if (paymentMethod === 'google_pay') {
-      const stripeSecret = Deno.env.get('STRIPE_SECRET_KEY');
-      if (!stripeSecret) return fail('Google Pay is not configured yet', 503);
-      const merchantCountryCode = String(Deno.env.get('STRIPE_MERCHANT_COUNTRY') || 'KE').toUpperCase();
-      if (!/^[A-Z]{3}$/.test(currency) || !/^[A-Z]{2}$/.test(merchantCountryCode)) {
-        return fail('Stripe currency or merchant country configuration is invalid', 500);
-      }
-
-      const minorAmount = Math.round(chargeAmount * (zeroDecimalCurrencies.has(currency) ? 1 : 100));
-      const form = new URLSearchParams({
-        amount: String(minorAmount),
-        currency: currency.toLowerCase(),
-        'metadata[user_id]': user.id,
-        'metadata[purpose]': purpose,
-        'metadata[booking_id]': bookingId || '',
-        'metadata[package_id]': packageId || '',
-        'metadata[transfer_id]': transferId || '',
-        'metadata[listing_id]': listingId || '',
-      });
-      const response = await fetch('https://api.stripe.com/v1/payment_intents', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${stripeSecret}`,
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-        body: form,
-      });
-      const intent = await response.json();
-      if (!response.ok || !intent.client_secret) {
-        return fail(intent.error?.message || 'Stripe could not initialize the payment', 400, intent);
-      }
-
-      const { error: saveError } = await admin.from('payments').insert({
-        user_id: user.id,
-        booking_id: bookingId || null,
-        package_id: packageId || null,
-        purpose,
-        provider: 'stripe',
-        reference: intent.id,
-        amount: chargeAmount,
-        currency,
-      });
-      if (saveError) {
-        await fetch(`https://api.stripe.com/v1/payment_intents/${encodeURIComponent(intent.id)}/cancel`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${stripeSecret}` },
-        });
-        throw saveError;
-      }
-      return json({
-        client_secret: intent.client_secret,
-        currency,
-        merchant_country_code: merchantCountryCode,
-      });
-    }
-
-    // 4b. Card or M-Pesa through Paystack
+    // 4. Card or M-Pesa through Paystack
     const paystackKey = Deno.env.get('PAYSTACK_SECRET_KEY');
     if (!paystackKey) return fail('PAYSTACK_SECRET_KEY is not set', 500);
     if (!paymentEmail) return fail('Your account has no email address, which Paystack requires');

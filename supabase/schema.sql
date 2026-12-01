@@ -215,6 +215,15 @@ create table providers (
   contact_email text, contact_phone text, contact_whatsapp text,
   verification review_status not null default 'pending', admin_note text,
   is_prioritized boolean not null default false, priority_until timestamptz, created_at timestamptz not null default now());
+create unique index providers_contact_email_once
+  on providers (lower(btrim(contact_email)))
+  where nullif(btrim(contact_email), '') is not null;
+create unique index providers_contact_phone_once
+  on providers (regexp_replace(contact_phone, '[^0-9]', '', 'g'))
+  where nullif(regexp_replace(contact_phone, '[^0-9]', '', 'g'), '') is not null;
+create unique index providers_registration_number_once
+  on providers (upper(regexp_replace(registration_number, '[[:space:]]+', '', 'g')))
+  where nullif(btrim(registration_number), '') is not null;
 
 create table listings (
   id uuid primary key default gen_random_uuid(),
@@ -324,7 +333,7 @@ create table listing_contacts (listing_id uuid primary key references listings(i
 create table listing_prices (
   id uuid primary key default gen_random_uuid(), listing_id uuid not null references listings(id) on delete cascade,
   kind text not null check (kind in ('entrance','facility','activity','ticket','room','guide')), label text not null,
-  audience text not null default 'adult' check (audience in ('adult','child','foreigner','resident','group','vip','vvip','regular')),
+  audience text not null default 'adult' check (audience in ('adult','child','foreigner','resident','local_adult','local_child','foreign_adult','foreign_child','group','vip','vvip','regular')),
   unit text not null default 'per_person' check (unit in ('per_person','per_group','per_night','per_day')),
   price numeric not null default 0 check (price >= 0), currency text not null default 'USD', is_optional boolean not null default true, capacity int,
   is_available boolean not null default true, available_units int check (available_units is null or available_units > 0),
@@ -355,7 +364,10 @@ create table bookings (
   parent_booking_id uuid references bookings(id) on delete set null,
   status booking_status not null default 'pending', payment_status payment_status not null default 'unpaid',
   urgent boolean not null default false, respond_by timestamptz, start_date date, end_date date, start_time time, nights int, trip_type text,
-  guests int not null default 1 check (guests > 0), adults int, children int not null default 0, pickup_location text, pickup_lat double precision, pickup_lng double precision,
+  guests int not null default 1 check (guests > 0), adults int, children int not null default 0,
+  local_adults int not null default 0 check (local_adults >= 0), local_children int not null default 0 check (local_children >= 0),
+  foreign_adults int not null default 0 check (foreign_adults >= 0), foreign_children int not null default 0 check (foreign_children >= 0),
+  pickup_location text, pickup_lat double precision, pickup_lng double precision,
   pickup_time time, return_date date, return_time time, contact_phone text, contact_email text, meeting_point text, note text,
   subtotal numeric not null default 0, discount numeric not null default 0, total numeric not null default 0, commission numeric not null default 0,
   no_show_reported_at timestamptz, no_show_reported_by uuid references profiles(id),
@@ -380,8 +392,8 @@ begin
   if item.id is null then raise exception 'Booking option no longer exists'; end if;
   if not item.is_available then raise exception 'This option is no longer available'; end if;
   select category into listing_category_value from listings where id = item.listing_id;
-  if listing_category_value = 'attraction' and item.kind in ('room','facility') then
-    raise exception 'Attractions cannot be booked as accommodation or facilities';
+  if listing_category_value = 'attraction' and item.kind = 'room' then
+    raise exception 'Attractions cannot offer accommodation';
   end if;
   if item.kind <> 'room' then return new; end if;
 

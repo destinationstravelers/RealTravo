@@ -26,8 +26,10 @@ export default function EditBooking({ route, navigation }) {
   const { id } = route.params;
   const { formatMoney } = useAuth();
   const [b, setB] = useState(undefined); const [l, setL] = useState(null); const [prices, setPrices] = useState([]); const [formItem, setFormItem] = useState(null);
-  const [orig, setOrig] = useState({ guests: 1, days: 1, sel: {} }); const [kids, setKids] = useState([]);
-  const [sel, setSel] = useState({}); const [guests, setGuests] = useState(1); const [days, setDays] = useState(1);
+  const [orig, setOrig] = useState({ guests: 1, days: 1, sel: {}, localAdults: 1, localChildren: 0, foreignAdults: 0, foreignChildren: 0 }); const [kids, setKids] = useState([]);
+  const [sel, setSel] = useState({}); const [guestCount, setGuestCount] = useState(1); const [days, setDays] = useState(1);
+  const [localAdults, setLocalAdults] = useState(1); const [localChildren, setLocalChildren] = useState(0);
+  const [foreignAdults, setForeignAdults] = useState(0); const [foreignChildren, setForeignChildren] = useState(0);
   const [start, setStart] = useState(new Date()); const [time, setTime] = useState('10:00'); const [note, setNote] = useState(''); const [busy, setBusy] = useState(false);
   // new pickup (only when the booking has none yet)
   const [addPickup, setAddPickup] = useState(false); const [pickup, setPickup] = useState(null); const [pickupTime, setPickupTime] = useState('08:00');
@@ -44,9 +46,17 @@ export default function EditBooking({ route, navigation }) {
     const { data: pr } = await supabase.from('listing_prices').select('*').eq('listing_id', bk.listing_id);
     const { data: ch } = await supabase.from('bookings').select('*, listings(title,category,duration_minutes)').eq('parent_booking_id', id);
     const s0 = Object.fromEntries((items || []).filter((i) => i.price_id).map((i) => [i.price_id, i.quantity]));
+    const hasBreakdown = Number(bk.local_adults || 0) + Number(bk.local_children || 0) + Number(bk.foreign_adults || 0) + Number(bk.foreign_children || 0) > 0;
+    const counts = {
+      localAdults: hasBreakdown ? Number(bk.local_adults || 0) : Number(bk.adults ?? bk.guests),
+      localChildren: hasBreakdown ? Number(bk.local_children || 0) : Number(bk.children || 0),
+      foreignAdults: hasBreakdown ? Number(bk.foreign_adults || 0) : 0,
+      foreignChildren: hasBreakdown ? Number(bk.foreign_children || 0) : 0,
+    };
     setL(li); setPrices(pr || []); setKids(ch || []); setFormItem((items || []).find((i) => !i.price_id) || null);
-    setSel(s0); setOrig({ guests: bk.guests || 1, days: bk.nights || 1, sel: s0 });
-    setGuests(bk.guests || 1); setDays(bk.nights || 1); setNote(bk.note || '');
+    setSel(s0); setOrig({ guests: bk.guests || 1, days: bk.nights || 1, sel: s0, ...counts });
+    setLocalAdults(counts.localAdults); setLocalChildren(counts.localChildren); setForeignAdults(counts.foreignAdults); setForeignChildren(counts.foreignChildren);
+    setGuestCount(bk.guests || 1); setDays(bk.nights || 1); setNote(bk.note || '');
     setStart(new Date(bk.start_date + 'T12:00:00')); setTime(bk.start_time ? bk.start_time.slice(0, 5) : '10:00');
     setB(bk);
   })(); supabase.from('vehicles').select('*').eq('active', true).order('max_passengers').then(({ data }) => setVehicles(data || [])); }, [id]);
@@ -56,6 +66,23 @@ export default function EditBooking({ route, navigation }) {
       .then(({ data }) => setNear(data || [])); }, [l, group]);
 
   const fixedDate = !!l && (l.category === 'event' || ['one_time', 'tour'].includes(l.schedule_type));
+  const hasGuestBreakdown = !!l && ['hotel', 'resort', 'campsite', 'attraction'].includes(l.category);
+  const guests = hasGuestBreakdown ? localAdults + localChildren + foreignAdults + foreignChildren : guestCount;
+  const adults = hasGuestBreakdown ? localAdults + foreignAdults : guests;
+  const children = hasGuestBreakdown ? localChildren + foreignChildren : 0;
+  const audienceGuests = {
+    adult: adults,
+    child: children,
+    foreigner: foreignAdults + foreignChildren,
+    resident: localAdults + localChildren,
+    local_adult: localAdults,
+    local_child: localChildren,
+    foreign_adult: foreignAdults,
+    foreign_child: foreignChildren,
+  };
+  const lineItemQuantity = (price) => hasGuestBreakdown && price.unit === 'per_person' && audienceGuests[price.audience] != null
+    ? audienceGuests[price.audience]
+    : guests;
   const endDate = () => { const e = new Date(start); e.setDate(e.getDate() + days - 1); return e; };
   const startDay = ymd(start); const endDay = ymd(endDate());
   const isAddon = !!b?.parent_booking_id; const hasPickup = !!b?.pickup_location;
@@ -74,7 +101,7 @@ export default function EditBooking({ route, navigation }) {
 
   const v = vehicles.find((x) => x.id === vid && x.max_passengers >= guests);
   const tprice = addPickup && v && km != null ? transferPrice(v, km) : 0;
-  const lineTotal = (c) => c.items.reduce((s, p) => s + Number(p.price) * (p.unit === 'per_group' ? 1 : guests) * (['per_night', 'per_day'].includes(p.unit) ? c.nights : 1), 0);
+  const lineTotal = (c) => c.items.reduce((s, p) => s + Number(p.price) * (p.unit === 'per_group' ? 1 : lineItemQuantity(p)) * (['per_night', 'per_day'].includes(p.unit) ? c.nights : 1), 0);
   const extras = Object.values(chosen); const extrasTotal = extras.reduce((s, c) => s + lineTotal(c), 0);
   const grand = calc.total + tprice + extrasTotal;
   const blockOf = (c) => { const s = abs(c.date, c.time); return { label: `“${c.l.title}”`, s, e: s + durationOf(c.info || c.l) }; };
@@ -140,16 +167,19 @@ export default function EditBooking({ route, navigation }) {
       const transferTotal = Number(pk0?.transfer_price || 0) + tprice;
       const pkgTotal = calc.total + siblings + extrasTotal + transferTotal;
       if (needPkg && !pkgId) {
-        const r = await supabase.from('trip_packages').insert({ user_id: b.user_id, people: guests, start_date: startDay, end_date: endDay, contact_phone: b.contact_phone || null, trip_type: addPickup ? 'oneway' : null,
+        const r = await supabase.from('trip_packages').insert({ user_id: b.user_id, people: guests, adults, children, start_date: startDay, end_date: endDay, contact_phone: b.contact_phone || null, trip_type: addPickup ? 'oneway' : null,
           pickup_location: addPickup ? pickup.label : null, pickup_lat: addPickup ? pickup.lat : null, pickup_lng: addPickup ? pickup.lng : null, pickup_time: pickAt,
           vehicle_id: addPickup ? v.id : null, pickup_people: addPickup ? guests : null, distance_km: addPickup ? km : null, transfer_price: tprice, total: pkgTotal }).select().single();
         if (r.error) throw r.error; pkgId = r.data.id;
       } else if (pkgId) {
-        const up = { people: Math.max(guests, 1), end_date: endDay, total: pkgTotal, transfer_price: transferTotal };
+        const up = { people: Math.max(guests, 1), adults, children, end_date: endDay, total: pkgTotal, transfer_price: transferTotal };
         if (addPickup) Object.assign(up, { trip_type: 'oneway', pickup_location: pickup.label, pickup_lat: pickup.lat, pickup_lng: pickup.lng, pickup_time: pickAt, vehicle_id: v.id, pickup_people: guests, distance_km: km });
         const r = await supabase.from('trip_packages').update(up).eq('id', pkgId); if (r.error) throw r.error;
       }
-      const patch = { guests, start_date: startDay, end_date: endDay, nights: days, note: note || null, package_id: pkgId || null,
+      const patch = { guests, adults, children,
+        local_adults: hasGuestBreakdown ? localAdults : 0, local_children: hasGuestBreakdown ? localChildren : 0,
+        foreign_adults: hasGuestBreakdown ? foreignAdults : 0, foreign_children: hasGuestBreakdown ? foreignChildren : 0,
+        start_date: startDay, end_date: endDay, nights: days, note: note || null, package_id: pkgId || null,
         subtotal: calc.subtotal, discount: calc.discount, total: calc.total };
       if (addPickup) Object.assign(patch, { trip_type: 'oneway', pickup_location: pickup.label, meeting_point: pickup.label, pickup_lat: pickup.lat, pickup_lng: pickup.lng, pickup_time: pickupTime + ':00' });
       if (['guide', 'activity'].includes(l.category) && meetingMode === 'meet') Object.assign(patch, {
@@ -165,10 +195,20 @@ export default function EditBooking({ route, navigation }) {
       const ins = await supabase.from('booking_items').insert(rows); if (ins.error) throw ins.error;
       for (const c of extras) {                                             // new add-ons: no pickup fields
         const total = lineTotal(c); const end = c.nights > 1 ? addDays(c.date, c.nights - 1) : c.date;
-        const r = await supabase.from('bookings').insert({ user_id: b.user_id, listing_id: c.l.id, package_id: pkgId, parent_booking_id: id, guests, start_date: c.date, end_date: end, nights: c.nights, start_time: c.time + ':00', contact_phone: b.contact_phone || null, subtotal: total, total }).select().single();
+        const r = await supabase.from('bookings').insert({ user_id: b.user_id, listing_id: c.l.id, package_id: pkgId, parent_booking_id: id, guests, adults, children,
+          local_adults: hasGuestBreakdown ? localAdults : 0, local_children: hasGuestBreakdown ? localChildren : 0,
+          foreign_adults: hasGuestBreakdown ? foreignAdults : 0, foreign_children: hasGuestBreakdown ? foreignChildren : 0,
+          start_date: c.date, end_date: end, nights: c.nights, start_time: c.time + ':00', contact_phone: b.contact_phone || null, subtotal: total, total }).select().single();
         if (r.error) throw r.error;
-        await supabase.from('booking_items').insert(c.items.map((p) => ({ booking_id: r.data.id, price_id: p.id, label: p.label, quantity: guests, unit_price: p.price,
-          amount: Number(p.price) * (p.unit === 'per_group' ? 1 : guests) * (['per_night', 'per_day'].includes(p.unit) ? c.nights : 1) })));
+        const addonItemRows = c.items.map((p) => {
+          const quantity = p.unit === 'per_group' ? 1 : lineItemQuantity(p);
+          return { booking_id: r.data.id, price_id: p.id, label: p.label, quantity, unit_price: p.price,
+            amount: Number(p.price) * quantity * (['per_night', 'per_day'].includes(p.unit) ? c.nights : 1) };
+        }).filter((item) => item.quantity > 0);
+        if (addonItemRows.length) {
+          const ai = await supabase.from('booking_items').insert(addonItemRows);
+          if (ai.error) throw ai.error;
+        }
       }
       if (!payNow) { Alert.alert('Saved', 'Your changes are saved. Pay before the time shown in My bookings.'); navigation.goBack(); return; }
       choosePayment(navigation, pkgId ? { purpose: 'package', packageId: pkgId } : { purpose: 'booking', bookingId: id });
@@ -195,7 +235,13 @@ export default function EditBooking({ route, navigation }) {
           <Text style={{ fontWeight: '700', color: C.primary }}>🕒 {time}</Text>
         </View>
         {!formItem && !fixedDate && <Stepper label="Number of nights / days" value={days} onChange={(n) => setDays(Math.max(orig.days, n))} min={orig.days} max={30} />}
-        <Stepper label="Guests" value={guests} onChange={(n) => setGuests(Math.max(orig.guests, n))} min={orig.guests} max={50} />
+        {hasGuestBreakdown ? <>
+          <Stepper label="Local adults" value={localAdults} onChange={setLocalAdults} min={orig.localAdults} max={Math.max(localAdults, 50 - (guests - localAdults))} />
+          <Stepper label="Local children" value={localChildren} onChange={setLocalChildren} min={orig.localChildren} max={Math.max(localChildren, 50 - (guests - localChildren))} />
+          <Stepper label="Foreign adults" value={foreignAdults} onChange={setForeignAdults} min={orig.foreignAdults} max={Math.max(foreignAdults, 50 - (guests - foreignAdults))} />
+          <Stepper label="Foreign children" value={foreignChildren} onChange={setForeignChildren} min={orig.foreignChildren} max={Math.max(foreignChildren, 50 - (guests - foreignChildren))} />
+          <Muted>{adults} adults · {children} children · {guests} total guests</Muted>
+        </> : <Stepper label="Guests" value={guestCount} onChange={(n) => setGuestCount(Math.max(orig.guests, n))} min={orig.guests} max={Math.max(50, guests)} />}
 
         {hasPickup && <Card style={{ marginHorizontal: 0 }}><Text style={{ fontWeight: '800' }}>🚐 Pickup (already booked)</Text><Muted>📍 {b.pickup_location}{b.pickup_time ? ` at ${b.pickup_time.slice(0, 5)}` : ''}. It can't be changed or removed.</Muted></Card>}
         {canPickup && (
@@ -251,7 +297,7 @@ export default function EditBooking({ route, navigation }) {
         </>}
 
         {problems.map((p, i) => <Text key={i} style={{ color: C.danger, fontWeight: '700', marginTop: 4 }}>⚠️ {p}</Text>)}
-        <Label>Note to host</Label><Input multiline value={note} onChangeText={setNote} />
+        <Label>Other interests or requests for the host</Label><Input multiline value={note} onChangeText={setNote} placeholder="Anything else you are interested in or would like the host to know?" />
 
         <View style={{ marginVertical: 10, padding: 12, borderRadius: 12, backgroundColor: C.primary }}>
           <Text style={{ color: '#fff' }}>Booking: {formatMoney(calc.total)}</Text>

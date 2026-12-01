@@ -37,14 +37,13 @@ where p.listing_id = l.id and p.kind = 'room';
 
 delete from public.listing_prices p
 using public.listings l
-where p.listing_id = l.id and l.category = 'attraction' and p.kind in ('room','facility');
+where p.listing_id = l.id and l.category = 'attraction' and p.kind = 'room';
 
 update public.listings
 set accommodation_available = false,
-    rooms_count = null,
-    facilities = '{}'
+    rooms_count = null
 where category = 'attraction'
-  and (accommodation_available or rooms_count is not null or cardinality(facilities) > 0);
+  and (accommodation_available or rooms_count is not null);
 
 create or replace function public.check_listing_price_availability()
 returns trigger
@@ -63,8 +62,8 @@ begin
   if item.id is null then raise exception 'Booking option no longer exists'; end if;
   if not item.is_available then raise exception 'This option is no longer available'; end if;
   select category into listing_category_value from public.listings where id = item.listing_id;
-  if listing_category_value = 'attraction' and item.kind in ('room','facility') then
-    raise exception 'Attractions cannot be booked as accommodation or facilities';
+  if listing_category_value = 'attraction' and item.kind = 'room' then
+    raise exception 'Attractions cannot offer accommodation';
   end if;
   if item.kind <> 'room' then return new; end if;
 

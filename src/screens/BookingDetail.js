@@ -21,6 +21,9 @@ const hm = (t) => (t ? String(t).slice(0, 5) : '-');
 const isoTime = (t) => { if (!t) return '-'; const x = new Date(t); return isNaN(x) ? '-' : `${String(x.getHours()).padStart(2, '0')}:${String(x.getMinutes()).padStart(2, '0')}`; };
 const sameDay = (a, b) => String(a).slice(0, 10) === String(b || a).slice(0, 10);
 const esc = (x) => String(x ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const guestSummary = (b) => (Number(b.local_adults || 0) + Number(b.local_children || 0) + Number(b.foreign_adults || 0) + Number(b.foreign_children || 0)) > 0
+  ? `${b.local_adults || 0} local adults · ${b.local_children || 0} local children · ${b.foreign_adults || 0} foreign adults · ${b.foreign_children || 0} foreign children`
+  : `${b.adults ?? b.guests} adults${b.children ? ` · ${b.children} children` : ''}`;
 
 const STATUS_STYLE = {
   pending: { label: 'Pending', color: '#B45309', bg: '#FEF3E2' },
@@ -34,7 +37,7 @@ const statusStyle = (st) => STATUS_STYLE[st] || { label: String(st || '-'), colo
 const ticketHtml = (b, items, related, tripTotal, qr, formatMoney) => `<html><body style="font-family:Arial;padding:24px">
 <h1 style="color:#1B4432">Booking confirmation</h1><h2>${esc(b.listings?.title)}</h2>
 <p><b>Reference:</b> ${esc(b.id)}</p><p><b>Dates:</b> ${esc(b.start_date)} to ${esc(b.end_date)}</p>
-<p><b>Guests:</b> ${b.adults ?? b.guests} adults${b.children ? `, ${b.children} children` : ''}</p><p><b>Status:</b> ${esc(b.status)} · <b>Payment:</b> ${esc(b.payment_status)}</p>
+<p><b>Guests:</b> ${esc(guestSummary(b))}</p><p><b>Status:</b> ${esc(b.status)} · <b>Payment:</b> ${esc(b.payment_status)}</p>
 ${b.contact_email ? `<p><b>Contact email:</b> ${esc(b.contact_email)}</p>` : ''}
 ${b.contact_phone ? `<p><b>Contact phone:</b> ${esc(b.contact_phone)}</p>` : ''}
 ${items.map((i) => `<p>• ${esc(i.label)} × ${i.quantity} — ${esc(formatMoney(i.amount))}</p>`).join('')}
@@ -222,7 +225,7 @@ export default function BookingDetail({ route, navigation }) {
         <Row label="Date" value={sameDay(b.start_date, b.end_date) ? fmtDate(b.start_date) : `${fmtDate(b.start_date)} to ${fmtDate(b.end_date)}`} />
         {!!b.start_time && <Row label="Start time" value={hm(b.start_time)} />}
         {Number(b.nights) > 1 && <Row label="Nights / days" value={String(b.nights)} />}
-        <Row label="Guests" value={`${b.adults ?? b.guests} adults${b.children ? ` · ${b.children} children` : ''}`} />
+        <Row label="Guests" value={guestSummary(b)} />
         {!!b.contact_phone && <Row label="Contact phone" value={b.contact_phone} />}
         {!!b.contact_email && <Row label="Contact email" value={b.contact_email} />}
         <Row label="Booking ID (host check-in)" value={b.id} />

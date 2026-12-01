@@ -37,10 +37,11 @@ const uniq = (arr) => { const seen = new Set(); return (arr || []).filter((r) =>
 const CATS = {
   all: { label: 'All', cats: [] },
   hotel: { label: '🏨 Hotels', cats: ['hotel'] },
-  campsite: { label: '🏕️ Campsites & resorts', cats: ['campsite', 'resort'] },
+  campsite: { label: '🏕️ Campsites', cats: ['campsite'] },
   airbnb: { label: '🏠 Airbnb', cats: ['airbnb'] },
   resort: { label: '🌴 Resorts', cats: ['resort'] },
-  activity: { label: '🎯 Activities & attractions', cats: ['activity', 'attraction'] },
+  attraction: { label: '📷 Attractions', cats: ['attraction'] },
+  activity: { label: '🎯 Activities', cats: ['activity'] },
   guide: { label: '🧭 Guides', cats: ['guide'] },
   event: { label: '🎟️ Events', cats: ['event'] },
   tour: { label: '🚌 Tours & trips', cats: ['activity', 'guide'], tour: true },
@@ -203,7 +204,7 @@ export default function CustomTrip({ navigation }) {
       if (priceResult.error) throw priceResult.error;
       if (listingResult.error) throw listingResult.error;
       const pr = (priceResult.data || []).filter((price) => price.is_available !== false
-        && !(x.category === 'attraction' && ['room', 'facility'].includes(price.kind)));
+        && !(x.category === 'attraction' && price.kind === 'room'));
       const info = listingResult.data;
       const activityOnly = step === 1 && VENUE_CATS.includes(x.category) && x.category !== 'attraction';
       const stay = !activityOnly && (STAY.includes(x.category) || !!x.accommodation_available);
@@ -534,7 +535,7 @@ export default function CustomTrip({ navigation }) {
               ? `${people} ${people === 1 ? 'person' : 'people'}. Choose activities, tours, and on-site facilities. You choose the date and time of each one.`
               : 'Choose a hotel, resort, campsite, or Airbnb. You choose the date and number of nights.'}</Muted>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 8, marginBottom: 4 }}>
-              {(step === 1 ? ['all', 'activity', 'guide', 'event', 'tour', 'hotel', 'campsite'] : ['all', 'hotel', 'campsite', 'airbnb'])
+              {(step === 1 ? ['all', 'activity', 'attraction', 'guide', 'event', 'tour', 'hotel', 'resort', 'campsite'] : ['all', 'hotel', 'resort', 'campsite', 'airbnb'])
                 .map((k) => <Chip key={k} label={k === 'all' ? (step === 1 ? 'All activities' : 'All accommodation') : CATS[k].label} active={cat === k} onPress={() => { setCat(k); setPage(0); }} />)}
             </ScrollView>
             {list !== null && <Muted style={{ marginBottom: 4 }}>{total} {total === 1 ? 'place' : 'places'} found</Muted>}

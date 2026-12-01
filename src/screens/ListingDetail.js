@@ -10,7 +10,7 @@ import { Btn, Card, H, Muted, Loader, SaveButton } from '../components/ui';
 import ShareButton from '../components/ShareButton';
 import Img from '../components/Img';
 import { bestOffer, ymd } from '../lib/pricing';
-import { DAYS, DAY_NAMES } from '../lib/categories';
+import { DAYS, DAY_NAMES, audienceLabel } from '../lib/categories';
 import { tr } from '../i18n';
 import { C } from '../lib/theme';
 
@@ -28,7 +28,7 @@ function ListingVideo({ uri }) {
 // What the fixed bottom bar shows: price, entrance fee or tickets, depending on the category
 function barInfo(l, prices, formatMoney) {
   const activePrices = prices.filter((p) => p.is_available !== false
-    && !(l.category === 'attraction' && ['room', 'facility'].includes(p.kind)));
+    && !(l.category === 'attraction' && p.kind === 'room'));
   let pool = activePrices.filter((p) => (BAR_KINDS[l.category] || []).includes(p.kind));
   if (!pool.length) pool = activePrices;
   const min = pool.length ? Math.min(...pool.map((p) => Number(p.price))) : null;
@@ -88,14 +88,14 @@ export default function ListingDetail({ route, navigation }) {
   const book = (initialPriceId) => {
     const selected = initialPriceId ? prices.find((price) => price.id === initialPriceId) : null;
     if (initialPriceId && !selected) return Alert.alert('Option unavailable', 'This accommodation or activity is no longer available.');
-    if (selected && l.category === 'attraction' && ['room', 'facility'].includes(selected.kind))
-      return Alert.alert('Option unavailable', 'Attractions do not offer accommodation or facilities.');
+    if (selected && l.category === 'attraction' && selected.kind === 'room')
+      return Alert.alert('Option unavailable', 'Attractions do not offer accommodation.');
     if (selected?.is_available === false) return Alert.alert('Option unavailable', 'This option is currently unavailable for booking.');
     const requiredAdmission = selected && ['facility', 'activity'].includes(selected.kind)
       ? prices.filter((price) => ['entrance', 'ticket'].includes(price.kind) && !price.is_optional && Number(price.price) > 0)
       : [];
     const activePrices = prices.filter((price) => price.is_available !== false
-      && !(l.category === 'attraction' && ['room', 'facility'].includes(price.kind)));
+      && !(l.category === 'attraction' && price.kind === 'room'));
     const bookingPrices = selected
       ? [selected, ...requiredAdmission.filter((price) => price.id !== selected.id && price.is_available !== false)]
       : activePrices;
@@ -103,7 +103,7 @@ export default function ListingDetail({ route, navigation }) {
   };
 
   if (!l || (priceId && !pricesLoaded)) return <Loader />;
-  const displayPrices = prices.filter((price) => !(l.category === 'attraction' && ['room', 'facility'].includes(price.kind)));
+  const displayPrices = prices.filter((price) => !(l.category === 'attraction' && price.kind === 'room'));
   const selectedPrice = priceId ? displayPrices.find((price) => price.id === priceId) : null;
   if (priceId && !selectedPrice) return <View style={{ flex: 1, justifyContent: 'center', padding: 20, backgroundColor: C.bg }}>
     <Muted>This accommodation or activity is no longer available.</Muted>
@@ -139,7 +139,7 @@ export default function ListingDetail({ route, navigation }) {
     : l.schedule_type === 'tour' && l.starts_on ? { t: 'Tour / trip', v: `${fmt(l.starts_on)} → ${fmt(l.ends_on || l.starts_on)}${l.open_time ? ` · departs ${l.open_time.slice(0, 5)}` : ''}` }
     : l.schedule_type === 'range' && l.starts_on ? { t: 'Available between', v: `${fmt(l.starts_on)} → ${fmt(l.ends_on || l.starts_on)}` } : null;
   const scheduleCard = sched ? <Card><View style={{ flexDirection: 'row', alignItems: 'center' }}><Ionicons name="calendar" size={20} color={C.primary} /><Text style={{ fontWeight: '800', marginLeft: 8 }}>{sched.t}</Text></View><Text style={{ marginTop: 4 }}>{sched.v}</Text></Card> : null;
-  const priceLine = (p) => `${Number(p.price) === 0 ? 'Free' : formatMoney(p.price)} · ${p.audience} · ${p.unit.replace('_', ' ')}`;
+  const priceLine = (p) => `${Number(p.price) === 0 ? 'Free' : formatMoney(p.price)} · ${audienceLabel(p.audience)} · ${p.unit.replace('_', ' ')}`;
   return (
     <View style={{ flex: 1, backgroundColor: C.bg }}>
       <ScrollView contentContainerStyle={{ paddingBottom: 110 + insets.bottom }}>
@@ -225,7 +225,7 @@ export default function ListingDetail({ route, navigation }) {
 
         {plain.length > 0 && <Card><Text style={{ fontWeight: '800', marginBottom: 6 }}>Prices</Text>
           {plain.map((p) => <View key={p.id} style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 4 }}>
-            <Text style={{ flex: 1 }}>{p.label} · {p.audience} · {p.unit.replace('_', ' ')}{p.is_available === false ? ' · unavailable' : ''}</Text><Text style={{ fontWeight: '700' }}>{Number(p.price) === 0 ? 'Free' : formatMoney(p.price)}</Text></View>)}</Card>}
+            <Text style={{ flex: 1 }}>{p.label} · {audienceLabel(p.audience)} · {p.unit.replace('_', ' ')}{p.is_available === false ? ' · unavailable' : ''}</Text><Text style={{ fontWeight: '700' }}>{Number(p.price) === 0 ? 'Free' : formatMoney(p.price)}</Text></View>)}</Card>}
 
         {!selectedPrice && ['facility', 'activity'].map((k) => { const items = extras.filter((p) => p.kind === k); if (!items.length) return null;
           return (<View key={k}><H>{k === 'facility' ? 'Facilities' : 'Activities'}</H>

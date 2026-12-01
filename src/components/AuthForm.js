@@ -235,8 +235,26 @@ export default function AuthForm({ reason, onGuest }) {
       const res = await WebBrowser.openAuthSessionAsync(data.url, redirectTo);
       if (res.type === 'success') {
         setMsg('Logging in…');
-        const q = new URLSearchParams(res.url.split('#')[1] || '');
-        if (q.get('access_token')) await supabase.auth.setSession({ access_token: q.get('access_token'), refresh_token: q.get('refresh_token') }); else stop();
+        const hashIndex = res.url.indexOf('#');
+        const queryIndex = res.url.indexOf('?');
+        const paramsText = hashIndex >= 0
+          ? res.url.slice(hashIndex + 1)
+          : queryIndex >= 0
+            ? res.url.slice(queryIndex + 1)
+            : '';
+        const q = new URLSearchParams(paramsText);
+        if (q.get('access_token') && q.get('refresh_token')) {
+          const { error: sessionError } = await supabase.auth.setSession({
+            access_token: q.get('access_token'),
+            refresh_token: q.get('refresh_token'),
+          });
+          if (sessionError) throw sessionError;
+        } else if (q.get('code')) {
+          const { error: sessionError } = await supabase.auth.exchangeCodeForSession(q.get('code'));
+          if (sessionError) throw sessionError;
+        } else {
+          throw new Error(q.get('error_description') || 'Google did not return a login session');
+        }
       } else stop();
     } catch (e) {
       stop();

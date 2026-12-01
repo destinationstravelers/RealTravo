@@ -16,6 +16,7 @@ import { mainBlocks, STAY } from '../lib/schedule';
 import { tr } from '../i18n';
 import { isValidContactPhone } from '../lib/phone';
 import { C } from '../lib/theme';
+import { audienceLabel } from '../lib/categories';
 
 const CATEGORY_ICON = { hotel: 'bed', campsite: 'bonfire', attraction: 'camera', airbnb: 'home', event: 'ticket', transfer: 'car', guide: 'compass' };
 const CATEGORY_LABEL = { airbnb: 'Airbnb · Accommodation' };
@@ -74,6 +75,7 @@ const Pill = ({ icon, text, bg, fg }) => (
 // Step 1: items, date, time, guests, nights, and pickup / drop-off / return. Nothing is saved yet.
 export default function BookingScreen({ route, navigation }) {
   const { listing, prices, offers, pickup: pre, initialPriceId } = route.params; const { profile, formatMoney } = useAuth();
+  const hasGuestBreakdown = ['hotel', 'resort', 'campsite', 'attraction'].includes(listing.category);
   const initialPrice = prices.find((price) => price.id === initialPriceId);
   const [sel, setSel] = useState(() => {
     if (!initialPriceId) return {};
@@ -84,7 +86,32 @@ export default function BookingScreen({ route, navigation }) {
         .forEach((price) => { initial[price.id] = 1; });
     }
     return initial;
-  }); const [guests, setGuests] = useState(1);
+  });
+  const [guestCount, setGuestCount] = useState(1);
+  const [localAdults, setLocalAdults] = useState(1); const [localChildren, setLocalChildren] = useState(0);
+  const [foreignAdults, setForeignAdults] = useState(0); const [foreignChildren, setForeignChildren] = useState(0);
+  const guests = hasGuestBreakdown ? localAdults + localChildren + foreignAdults + foreignChildren : guestCount;
+  const adults = hasGuestBreakdown ? localAdults + foreignAdults : guests;
+  const children = hasGuestBreakdown ? localChildren + foreignChildren : 0;
+  const audienceGuests = {
+    adult: adults,
+    child: children,
+    foreigner: foreignAdults + foreignChildren,
+    resident: localAdults + localChildren,
+    local_adult: localAdults,
+    local_child: localChildren,
+    foreign_adult: foreignAdults,
+    foreign_child: foreignChildren,
+  };
+  const priceSelection = useMemo(() => {
+    if (!hasGuestBreakdown) return sel;
+    const next = { ...sel };
+    prices.forEach((price) => {
+      if ((sel[price.id] || 0) > 0 && price.unit === 'per_person' && audienceGuests[price.audience] != null)
+        next[price.id] = audienceGuests[price.audience];
+    });
+    return next;
+  }, [sel, prices, hasGuestBreakdown, localAdults, localChildren, foreignAdults, foreignChildren]);
   const [days, setDays] = useState(() => (listing.schedule_type === 'tour' && listing.starts_on && listing.ends_on ? Math.max(1, Math.round((new Date(listing.ends_on) - new Date(listing.starts_on)) / 86400000) + 1) : 1));
   const fixedStart = (listing.category === 'event' || listing.schedule_type === 'one_time') ? (listing.event_date ? new Date(listing.event_date) : null) : (listing.schedule_type === 'tour' && listing.starts_on ? new Date(listing.starts_on + 'T12:00:00') : null);
   const isEvent = !!fixedStart; const isTour = listing.schedule_type === 'tour'; const isRange = listing.schedule_type === 'range' && !!listing.starts_on;
@@ -109,11 +136,15 @@ export default function BookingScreen({ route, navigation }) {
   const [meetingMode, setMeetingMode] = useState('meet');
 
   const offer = bestOffer(offers, start);
-  const calc = useMemo(() => computeTotal(sel, prices, days, offer), [sel, days, start]);
+  const calc = useMemo(() => computeTotal(priceSelection, prices, days, offer), [priceSelection, days, start]);
   const bump = (id, d) => {
     const price = prices.find((item) => item.id === id);
     setSel((current) => {
       const next = { ...current };
+      if (hasGuestBreakdown && price?.unit === 'per_person' && audienceGuests[price.audience] != null) {
+        next[id] = d < 0 ? 0 : next[id] ? 0 : 1;
+        return next;
+      }
       if (price?.kind === 'room') {
         prices.filter((item) => item.kind === 'room' && item.id !== id).forEach((item) => { next[item.id] = 0; });
         const available = roomAvailability[id] == null ? Number(price.available_units) || 99 : roomAvailability[id];
@@ -155,7 +186,7 @@ export default function BookingScreen({ route, navigation }) {
       .catch((error) => { if (active) Alert.alert('Could not check room availability', error.message); });
     return () => { active = false; };
   }, [start, days, prices]);
-  useEffect(() => { if (guests > maxGuests) setGuests(maxGuests); }, [maxGuests]);
+  useEffect(() => { if (!hasGuestBreakdown && guestCount > maxGuests) setGuestCount(maxGuests); }, [maxGuests, hasGuestBreakdown, guestCount]);
   useEffect(() => {
     if (!(isReturn && !sameDrop && dropLoc)) { setKmDrop(null); return; }
     getDistanceKm({ lat: listing.lat, lng: listing.lng }, dropLoc).then((r) => setKmDrop(r.km));
@@ -175,6 +206,7 @@ export default function BookingScreen({ route, navigation }) {
   if (!time) problems.push('Choose your visit time.');
   if (start && time) { const mp = scheduleProblem(listing, startDay, time); if (mp) problems.push(mp); }
   if (stayBooking && !selectedRooms.length) problems.push('Choose an accommodation type and the number of rooms.');
+  if (guests < 1) problems.push('Choose at least one guest.');
   if (stayBooking && guests > roomCapacity) problems.push(`Your selected room${selectedRooms.length === 1 ? '' : 's'} can host up to ${roomCapacity} guests.`);
   selectedRooms.forEach((price) => {
     const available = roomAvailability[price.id];
@@ -217,7 +249,12 @@ export default function BookingScreen({ route, navigation }) {
     if (!profile?.phone && !isValidContactPhone(contactPhone)) return Alert.alert('Phone number', 'Enter a valid phone number to continue.');
     if (!calc.items.length && !listing.entrance_fee_free) return Alert.alert('Select at least one item (activities can be skipped, but pick entrance / room / ticket)');
     navigation.navigate('AddOns', { listing, draft: {
-      guests, start: startDay, end: endDay, days, time, urgent: urgent || startsSoon(startDay, time), note, contactPhone: phoneForBooking,
+      guests, adults, children,
+      localAdults: hasGuestBreakdown ? localAdults : null,
+      localChildren: hasGuestBreakdown ? localChildren : null,
+      foreignAdults: hasGuestBreakdown ? foreignAdults : null,
+      foreignChildren: hasGuestBreakdown ? foreignChildren : null,
+      start: startDay, end: endDay, days, time, urgent: urgent || startsSoon(startDay, time), note, contactPhone: phoneForBooking,
       meetingMode: ['guide', 'activity'].includes(listing.category) ? meetingMode : null,
       meetingPoint: ['guide', 'activity'].includes(listing.category) ? listing.meeting_point : null,
       meetingLat: ['guide', 'activity'].includes(listing.category) ? listing.meeting_point_lat : null,
@@ -290,7 +327,8 @@ export default function BookingScreen({ route, navigation }) {
           {/* ---------- Items ---------- */}
           <Section icon="pricetags-outline" title={initialPrice ? (initialPrice.kind === 'room' ? 'Accommodation type' : initialPrice.kind === 'activity' ? 'Activity' : 'Booking item') : 'Select items'} hint={initialPrice ? 'This booking is for the selected option and any required admission fee.' : picked ? `${picked} selected` : 'Pick what you want to book'}>
             {prices.filter((price) => price.is_available !== false).map((p, i) => {
-              const q = sel[p.id] || 0;
+              const isGuestPrice = hasGuestBreakdown && p.unit === 'per_person' && audienceGuests[p.audience] != null;
+              const q = isGuestPrice ? ((sel[p.id] || 0) ? priceSelection[p.id] || 0 : 0) : sel[p.id] || 0;
               const maxQuantity = p.kind === 'room'
                 ? (roomAvailability[p.id] == null ? Number(p.available_units) || 99 : roomAvailability[p.id])
                 : 99;
@@ -300,15 +338,15 @@ export default function BookingScreen({ route, navigation }) {
                     <Text style={s.itemTitle}>{p.label}</Text>
                     <Text style={s.itemMeta}>{p.kind === 'room'
                       ? `${p.max_guests || 1} guests per room · ${typeof roomAvailability[p.id] === 'number' ? `${roomAvailability[p.id]} rooms left` : roomAvailability[p.id] === null ? 'unlimited rooms' : 'checking rooms'}`
-                      : `${p.audience} · ${p.unit.replace('_', ' ')}${p.is_optional ? ' · optional' : ''}`}</Text>
+                      : `${audienceLabel(p.audience)} · ${p.unit.replace('_', ' ')}${p.is_optional ? ' · optional' : ''}`}</Text>
                     <Text style={s.itemPrice}>{Number(p.price) === 0 ? 'Free' : formatMoney(p.price)}</Text>
                   </View>
                   <View style={s.qty}>
-                    <TouchableOpacity onPress={() => bump(p.id, -1)} style={[s.qtyBtn, q === 0 && { opacity: 0.4 }]} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                    <TouchableOpacity disabled={isGuestPrice && !sel[p.id]} onPress={() => bump(p.id, -1)} style={[s.qtyBtn, (isGuestPrice ? !sel[p.id] : q === 0) && { opacity: 0.4 }]} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
                       <Ionicons name="remove" size={18} color={C.primary} />
                     </TouchableOpacity>
                     <Text style={s.qtyNum}>{q}</Text>
-                    <TouchableOpacity disabled={q >= maxQuantity || maxQuantity === 0} onPress={() => bump(p.id, 1)} style={[s.qtyBtn, s.qtyBtnOn, (q >= maxQuantity || maxQuantity === 0) && { opacity: 0.4 }]} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                    <TouchableOpacity disabled={isGuestPrice ? !!sel[p.id] : q >= maxQuantity || maxQuantity === 0} onPress={() => bump(p.id, 1)} style={[s.qtyBtn, s.qtyBtnOn, (isGuestPrice ? !!sel[p.id] : q >= maxQuantity || maxQuantity === 0) && { opacity: 0.4 }]} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
                       <Ionicons name="add" size={18} color="#fff" />
                     </TouchableOpacity>
                   </View>
@@ -344,13 +382,19 @@ export default function BookingScreen({ route, navigation }) {
               </Row>
               <Stepper label={selectedRooms.length ? `Nights for ${selectedRooms[0].label}` : 'Nights'} value={days} onChange={setDays} min={1} max={30} />
             </>}
-            <Stepper label={tr('guests')} value={guests} onChange={setGuests} min={1} max={maxGuests} />
+            {hasGuestBreakdown ? <>
+              <Stepper label="Local adults" value={localAdults} onChange={setLocalAdults} min={0} max={Math.max(localAdults, maxGuests - (guests - localAdults))} />
+              <Stepper label="Local children" value={localChildren} onChange={setLocalChildren} min={0} max={Math.max(localChildren, maxGuests - (guests - localChildren))} />
+              <Stepper label="Foreign adults" value={foreignAdults} onChange={setForeignAdults} min={0} max={Math.max(foreignAdults, maxGuests - (guests - foreignAdults))} />
+              <Stepper label="Foreign children" value={foreignChildren} onChange={setForeignChildren} min={0} max={Math.max(foreignChildren, maxGuests - (guests - foreignChildren))} />
+              <Muted>{adults} adults · {children} children · {guests} total guests</Muted>
+            </> : <Stepper label={tr('guests')} value={guestCount} onChange={setGuestCount} min={1} max={maxGuests} />}
           </Section>
 
           {/* ---------- Contact ---------- */}
           <Section icon="person-circle-outline" title="Contact details" hint="The host uses this to reach you about your booking">
             {!profile?.phone && <Row label="Contact phone number"><PhoneField country={profile?.country || ''} value={contactPhone} onChange={setContactPhone} /></Row>}
-            <Row label="Note to host"><Input multiline value={note} onChangeText={setNote} /></Row>
+            <Row label="Other interests or requests for the host"><Input multiline value={note} onChangeText={setNote} placeholder="Anything else you are interested in or would like the host to know?" /></Row>
             <View style={s.switchRow}>
               <Ionicons name="flash-outline" size={20} color={isUrgent ? C.danger : C.primary} style={{ marginRight: 10 }} />
               <Text style={s.switchText}>{tr('urgent')}</Text>

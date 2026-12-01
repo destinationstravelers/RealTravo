@@ -32,20 +32,21 @@ const isDaily = (p) => ['per_night', 'per_day'].includes(p.unit);
 // Add-on rules:
 //  - main = accommodation (hotel/resort/campsite/airbnb)  -> add-ons are ONLY facilities, activities, guides, events
 //  - main = anything else (event, facility, activity, guide, tour) -> add-ons are ONLY accommodation / Airbnb
-const addonGroups = (listing) => (STAY.includes(listing.category) || !!listing.accommodation_available
+const addonGroups = (listing) => (listing.category !== 'attraction' && (STAY.includes(listing.category) || !!listing.accommodation_available)
   ? {
     all: { label: '🌍 All', cats: ['activity', 'guide', 'event'], api: 'all' },
     facilities: { label: '🏕️ Facilities', cats: ['activity'], api: 'facilities' },
     activities: { label: '🎯 Activities & events', cats: ['activity', 'guide', 'event'], api: 'activities' },
+    attraction: { label: '📷 Attractions', cats: ['attraction'], api: 'stay' },
   }
   : {
-    stay: { label: '🛏️ All accommodation', cats: ['hotel', 'resort', 'campsite', 'attraction', 'airbnb'], api: 'stay' },
+    stay: { label: '🛏️ All accommodation', cats: ['hotel', 'resort', 'campsite', 'airbnb'], api: 'stay' },
     hotel: { label: '🏨 Hotels & resorts', cats: ['hotel', 'resort'], api: 'stay' },
     campsite: { label: '🏕️ Campsites', cats: ['campsite'], api: 'stay' },
     attraction: { label: '📷 Attractions', cats: ['attraction'], api: 'stay' },
     airbnb: { label: '🏠 Airbnb', cats: ['airbnb'], api: 'stay' },
   });
-const isStayListing = (x, info) => STAY.includes(x.category) || !!(info?.accommodation_available ?? x.accommodation_available);
+const isStayListing = (x, info) => x.category !== 'attraction' && (STAY.includes(x.category) || !!(info?.accommodation_available ?? x.accommodation_available));
 
 const Check = ({ on, onPress, disabled, children }) => (
   <TouchableOpacity disabled={disabled} onPress={onPress} style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 6, opacity: disabled ? 0.7 : 1 }}>
@@ -63,7 +64,9 @@ export default function BookingFormScreen({ route, navigation }) {
   const { slug } = route.params; const { session, profile, ensureLogin, formatMoney } = useAuth();
   const [form, setForm] = useState(undefined); const [l, setL] = useState(null);
   // number of people first, then the visit date and time. Nothing is auto-selected.
-  const [guests, setGuests] = useState(1);
+  const [guestCount, setGuestCount] = useState(1);
+  const [localAdults, setLocalAdults] = useState(1); const [localChildren, setLocalChildren] = useState(0);
+  const [foreignAdults, setForeignAdults] = useState(0); const [foreignChildren, setForeignChildren] = useState(0);
   const [date, setDate] = useState(null); const [time, setTime] = useState('');
   const [note, setNote] = useState(''); const [busy, setBusy] = useState(false);
   // phone is only asked when the profile has no phone number
@@ -114,6 +117,23 @@ export default function BookingFormScreen({ route, navigation }) {
 
   const isEvent = !!l && l.category === 'event' && !!l.event_date;
   const needsMeeting = !!l && ['guide', 'activity'].includes(l.category);
+  const hasGuestBreakdown = !!l && ['hotel', 'resort', 'campsite', 'attraction'].includes(l.category);
+  const guests = hasGuestBreakdown ? localAdults + localChildren + foreignAdults + foreignChildren : guestCount;
+  const adults = hasGuestBreakdown ? localAdults + foreignAdults : guests;
+  const children = hasGuestBreakdown ? localChildren + foreignChildren : 0;
+  const audienceGuests = {
+    adult: adults,
+    child: children,
+    foreigner: foreignAdults + foreignChildren,
+    resident: localAdults + localChildren,
+    local_adult: localAdults,
+    local_child: localChildren,
+    foreign_adult: foreignAdults,
+    foreign_child: foreignChildren,
+  };
+  const lineItemQuantity = (price) => hasGuestBreakdown && price.unit === 'per_person' && audienceGuests[price.audience] != null
+    ? audienceGuests[price.audience]
+    : guests;
   const isReturn = transfer && tripType === 'return';
   const startDay = date ? ymd(date) : '';
   const groups = l ? addonGroups(l) : {};
@@ -130,7 +150,7 @@ export default function BookingFormScreen({ route, navigation }) {
   const onMap = async (set, title) => { const r = await pickLocation(navigation, title); if (r) set(r); };
 
   /* ---------- totals ---------- */
-  const lineTotal = (c) => c.items.reduce((s, p) => s + Number(p.price) * (p.unit === 'per_group' ? 1 : guests) * (isDaily(p) ? c.nights : 1), 0);
+  const lineTotal = (c) => c.items.reduce((s, p) => s + Number(p.price) * (p.unit === 'per_group' ? 1 : lineItemQuantity(p)) * (isDaily(p) ? c.nights : 1), 0);
   const extras = Object.values(chosen);
   const extrasTotal = extras.reduce((s, c) => s + lineTotal(c), 0);
   const mainTotal = Number(form.price) * guests;
@@ -154,6 +174,7 @@ export default function BookingFormScreen({ route, navigation }) {
 
   /* ---------- checks ---------- */
   const problems = [];
+  if (guests < 1) problems.push('Choose at least one guest.');
   if (!date) problems.push('Choose your visit date.');
   if (!time) problems.push('Choose your visit time.');
   if (ready) { const mp = scheduleProblem(l, startDay, time); if (mp) problems.push(mp); }
@@ -258,7 +279,8 @@ export default function BookingFormScreen({ route, navigation }) {
       let pkg = null;
       if (needPkg) {
         let pickAt = null; if (transfer) { const [h, m] = pickupTime.split(':').map(Number); const pt = new Date(`${startDay}T00:00:00`); pt.setHours(h, m, 0, 0); pickAt = pt.toISOString(); }
-        const r = await supabase.from('trip_packages').insert({ user_id: session.user.id, people: guests, start_date: startDay, end_date: lastDay, contact_phone: phoneForBooking, contact_email: bookingEmail,
+        const r = await supabase.from('trip_packages').insert({ user_id: session.user.id, people: guests, adults, children,
+          start_date: startDay, end_date: lastDay, contact_phone: phoneForBooking, contact_email: bookingEmail,
           trip_type: transfer ? tripType : null,
           pickup_location: transfer ? pickupLoc.label : null, pickup_lat: transfer ? pickupLoc.lat : null, pickup_lng: transfer ? pickupLoc.lng : null, pickup_time: pickAt,
           dropoff_location: drop?.label || null, dropoff_lat: drop?.lat ?? null, dropoff_lng: drop?.lng ?? null,
@@ -268,7 +290,9 @@ export default function BookingFormScreen({ route, navigation }) {
       }
       // main booking
       const { data: b, error } = await supabase.from('bookings').insert({ user_id: session.user.id, listing_id: l.id, booking_form_id: form.id, package_id: pkg?.id || null,
-        guests, start_date: startDay, end_date: startDay, nights: 1, start_time: time + ':00', note: note || null,
+        guests, adults, children, local_adults: hasGuestBreakdown ? localAdults : 0, local_children: hasGuestBreakdown ? localChildren : 0,
+        foreign_adults: hasGuestBreakdown ? foreignAdults : 0, foreign_children: hasGuestBreakdown ? foreignChildren : 0,
+        start_date: startDay, end_date: startDay, nights: 1, start_time: time + ':00', note: note || null,
         contact_phone: phoneForBooking, contact_email: bookingEmail,
         trip_type: transfer ? tripType : null,
         pickup_location: meetingMode === 'pickup' ? meetLoc?.label : (l.meeting_point || null),
@@ -287,12 +311,20 @@ export default function BookingFormScreen({ route, navigation }) {
       for (const c of extras) {                                                        // add-ons: no pickup fields
         const total = lineTotal(c); const end = c.nights > 1 ? addDays(c.date, c.nights - 1) : c.date;
         const r = await supabase.from('bookings').insert({ user_id: session.user.id, listing_id: c.l.id, package_id: pkg.id, parent_booking_id: b.id, guests,
+          adults, children, local_adults: hasGuestBreakdown ? localAdults : 0, local_children: hasGuestBreakdown ? localChildren : 0,
+          foreign_adults: hasGuestBreakdown ? foreignAdults : 0, foreign_children: hasGuestBreakdown ? foreignChildren : 0,
           start_date: c.date, end_date: end, nights: c.nights, start_time: c.time + ':00',
           contact_phone: phoneForBooking, contact_email: bookingEmail, subtotal: total, total }).select().single();
         if (r.error) throw r.error;
-        const ai = await supabase.from('booking_items').insert(c.items.map((p) => ({ booking_id: r.data.id, price_id: p.id, label: p.label, quantity: guests, unit_price: p.price,
-          amount: Number(p.price) * (p.unit === 'per_group' ? 1 : guests) * (isDaily(p) ? c.nights : 1) })));
-        if (ai.error) throw ai.error;
+        const addonItemRows = c.items.map((p) => {
+          const quantity = p.unit === 'per_group' ? 1 : lineItemQuantity(p);
+          return { booking_id: r.data.id, price_id: p.id, label: p.label, quantity, unit_price: p.price,
+            amount: Number(p.price) * quantity * (isDaily(p) ? c.nights : 1) };
+        }).filter((item) => item.quantity > 0);
+        if (addonItemRows.length) {
+          const ai = await supabase.from('booking_items').insert(addonItemRows);
+          if (ai.error) throw ai.error;
+        }
       }
 
       if (!payNow) { Alert.alert('Booking pending', 'Open My bookings → Pending and tap Pay now to complete your booking before it expires.'); navigation.popToTop(); navigation.navigate('Tabs', { screen: 'Trips', params: { tab: 'pending', ts: Date.now() } }); return; }
@@ -332,7 +364,13 @@ export default function BookingFormScreen({ route, navigation }) {
       <Muted>{l.title} · hosted by {l.providers?.business_name || 'Host'}</Muted>
       <Text style={{ fontSize: 20, fontWeight: '800', color: C.primary, marginVertical: 8 }}>{formatMoney(form.price)} per person</Text>
 
-      <Stepper label="Number of people" value={guests} onChange={setGuests} min={1} max={50} />
+      {hasGuestBreakdown ? <>
+        <Stepper label="Local adults" value={localAdults} onChange={setLocalAdults} min={0} max={Math.max(localAdults, 50 - (guests - localAdults))} />
+        <Stepper label="Local children" value={localChildren} onChange={setLocalChildren} min={0} max={Math.max(localChildren, 50 - (guests - localChildren))} />
+        <Stepper label="Foreign adults" value={foreignAdults} onChange={setForeignAdults} min={0} max={Math.max(foreignAdults, 50 - (guests - foreignAdults))} />
+        <Stepper label="Foreign children" value={foreignChildren} onChange={setForeignChildren} min={0} max={Math.max(foreignChildren, 50 - (guests - foreignChildren))} />
+        <Muted>{adults} adults · {children} children · {guests} total people</Muted>
+      </> : <Stepper label="Number of people" value={guestCount} onChange={setGuestCount} min={1} max={50} />}
 
       <Label>Visit date and time (required)</Label>
       <View style={{ flexDirection: 'row' }}>
@@ -415,7 +453,7 @@ export default function BookingFormScreen({ route, navigation }) {
         {overlapsBase(blockOf(extras[0]), mb.blocks) && <Muted>ℹ️ Some add-ons are during your main booking. That's allowed.</Muted>}
       </Card>}
 
-      <Label>Note to the host</Label><Input multiline value={note} onChangeText={setNote} />
+      <Label>Other interests or requests for the host</Label><Input multiline value={note} onChangeText={setNote} placeholder="Anything else you are interested in or would like the host to know?" />
 
       {/* phone number: only asked when the profile has none */}
       {!hasProfilePhone && <Card style={{ marginHorizontal: 0, marginTop: 10 }}>

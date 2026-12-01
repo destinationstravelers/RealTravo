@@ -1,19 +1,12 @@
-import React, { useEffect, useState } from 'react';
-import { Alert, Platform, ScrollView, Text, View } from 'react-native';
-import Constants from 'expo-constants';
-import { StripeProvider, usePlatformPay } from '@stripe/stripe-react-native';
+import React, { useState } from 'react';
+import { Alert, ScrollView, Text, View } from 'react-native';
 import { startPayment } from '../lib/payments';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../lib/AuthContext';
 import { Btn, Card, H, Muted } from '../components/ui';
 import { C } from '../lib/theme';
 
-const stripeKey = process.env.EXPO_PUBLIC_STRIPE_PUBLISHABLE_KEY
-  || Constants.expoConfig?.extra?.stripePublishableKey
-  || '';
-const stripeTestEnv = __DEV__ || process.env.EXPO_PUBLIC_STRIPE_TEST_MODE === 'true';
-
-function PaymentMethodsContent({ route, navigation, googlePayAvailable, onGooglePay }) {
+function PaymentMethods({ route, navigation }) {
   const params = route.params || {};
   const { formatMoney } = useAuth();
   const [selected, setSelected] = useState(params.useBalance && params.purpose === 'booking' ? 'balance' : 'card');
@@ -39,13 +32,6 @@ function PaymentMethodsContent({ route, navigation, googlePayAvailable, onGoogle
   const pay = async () => {
     setBusy(true);
     try {
-      if (selected === 'google_pay') {
-        const result = await onGooglePay();
-        if (result?.cancelled) return;
-        await finish('We are confirming your payment. Your booking will update shortly.');
-        return;
-      }
-
       const method = selected === 'balance' ? 'balance' : selected;
       const result = await startPayment({
         ...params,
@@ -101,86 +87,15 @@ function PaymentMethodsContent({ route, navigation, googlePayAvailable, onGoogle
       {methodCard('card', 'Card', 'Pay securely with a debit or credit card through Paystack.', '💳')}
       {methodCard('mpesa', 'M-Pesa', 'Pay with M-Pesa through Paystack mobile money.', '📱')}
       {allowBalance && methodCard('balance', 'Account balance', 'Use your RealTravo balance for this booking.', '👛')}
-      {Platform.OS === 'android' && methodCard(
-        'google_pay',
-        'Google Pay',
-        googlePayAvailable
-          ? 'Pay with a card saved in your Google account.'
-          : stripeKey
-            ? 'Google Pay is not available on this device.'
-            : 'Google Pay setup is required before this method can be used.',
-        'G',
-        !googlePayAvailable,
-      )}
-      {selected === 'google_pay' && !googlePayAvailable && (
-        <Muted style={{ marginHorizontal: 16, marginTop: 4 }}>
-          Configure the Stripe publishable key and build the app with Google Pay enabled.
-        </Muted>
-      )}
-      {selected === 'google_pay' && googlePayAvailable ? (
-        <View style={{ marginHorizontal: 12, marginTop: 12 }}>
-          <Btn title={busy ? 'Opening Google Pay…' : 'Continue with Google Pay'} disabled={busy} onPress={pay} />
-        </View>
-      ) : (
-        <View style={{ marginHorizontal: 12, marginTop: 12 }}>
-          <Btn
-            title={busy ? 'Preparing payment…' : selected === 'mpesa' ? 'Continue to M-Pesa' : selected === 'balance' ? 'Pay with balance' : 'Continue to card payment'}
-            disabled={busy}
-            onPress={pay}
-          />
-        </View>
-      )}
+      <View style={{ marginHorizontal: 12, marginTop: 12 }}>
+        <Btn
+          title={busy ? 'Preparing payment…' : selected === 'mpesa' ? 'Continue to M-Pesa' : selected === 'balance' ? 'Pay with balance' : 'Continue to card payment'}
+          disabled={busy}
+          onPress={pay}
+        />
+      </View>
     </ScrollView>
   );
 }
 
-function ConfiguredPaymentMethods({ route, navigation }) {
-  const { isPlatformPaySupported, confirmPlatformPayPayment } = usePlatformPay();
-  const [googlePayAvailable, setGooglePayAvailable] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    isPlatformPaySupported({ googlePay: { testEnv: stripeTestEnv } })
-      .then((available) => { if (active) setGooglePayAvailable(available); })
-      .catch(() => { if (active) setGooglePayAvailable(false); });
-    return () => { active = false; };
-  }, [isPlatformPaySupported]);
-
-  const onGooglePay = async () => {
-    const intent = await startPayment({ ...route.params, paymentMethod: 'google_pay', useBalance: false });
-    if (!intent.client_secret) throw new Error('Stripe did not return a payment intent.');
-    const { error } = await confirmPlatformPayPayment(intent.client_secret, {
-      googlePay: {
-        testEnv: stripeTestEnv,
-        merchantName: 'RealTravo',
-        merchantCountryCode: intent.merchant_country_code,
-        currencyCode: intent.currency,
-      },
-    });
-    if (error) {
-      if (String(error.code).toLowerCase().includes('cancel')) return { cancelled: true };
-      throw new Error(error.message || 'Google Pay could not complete the payment.');
-    }
-    return { success: true };
-  };
-
-  return (
-    <PaymentMethodsContent
-      route={route}
-      navigation={navigation}
-      googlePayAvailable={googlePayAvailable}
-      onGooglePay={onGooglePay}
-    />
-  );
-}
-
-export default function PaymentMethods({ route, navigation }) {
-  if (!stripeKey) {
-    return <PaymentMethodsContent route={route} navigation={navigation} googlePayAvailable={false} onGooglePay={null} />;
-  }
-  return (
-    <StripeProvider publishableKey={stripeKey} urlScheme="travelapp">
-      <ConfiguredPaymentMethods route={route} navigation={navigation} />
-    </StripeProvider>
-  );
-}
+export default PaymentMethods;

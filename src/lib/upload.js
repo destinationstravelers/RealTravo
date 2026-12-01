@@ -40,6 +40,27 @@ export async function pickAndUploadImagePrivate(uid, bucket = 'provider-docs', p
   return put(bucket, `${uid}/${prefix}-${Date.now()}.jpg`, r.assets[0].uri, 'image/jpeg');
 }
 
+export function chooseAndUploadImage(uid, bucket = 'host-verification', prefix = 'image') {
+  return new Promise((resolve, reject) => {
+    const run = (fn) => fn().then(resolve).catch(reject);
+    const fromGallery = async () => {
+      const r = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.8 });
+      return r.canceled ? null : put(bucket, `${uid}/${prefix}-${Date.now()}.jpg`, r.assets[0].uri, 'image/jpeg');
+    };
+    const fromCamera = async () => {
+      const permission = await ImagePicker.requestCameraPermissionsAsync();
+      if (!permission.granted) throw new Error('Camera permission is needed');
+      const r = await ImagePicker.launchCameraAsync({ quality: 0.8 });
+      return r.canceled ? null : put(bucket, `${uid}/${prefix}-${Date.now()}.jpg`, r.assets[0].uri, 'image/jpeg');
+    };
+    Alert.alert('Add an image', 'Choose a photo from your device or take a new one. PDF files are not accepted.', [
+      { text: 'Upload photo', onPress: () => run(fromGallery) },
+      { text: 'Take photo', onPress: () => run(fromCamera) },
+      { text: 'Cancel', style: 'cancel', onPress: () => resolve(null) },
+    ], { cancelable: false });
+  });
+}
+
 // Any legal document (TRA certificate, licence, registration, ID): photo from gallery, camera, or a PDF/file. Uses the same upload path as the profile photo.
 export function chooseAndUploadDocument(uid, bucket = 'provider-docs', prefix = 'doc') {
   return new Promise((resolve, reject) => {

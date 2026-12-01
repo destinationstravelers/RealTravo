@@ -38,7 +38,8 @@
           "android": {
             "enableProguardInReleaseBuilds": false,
             "enableShrinkResourcesInReleaseBuilds": false,
-            "extraProguardRules": "-keep class androidx.work.** { *; }\n-keep class * extends androidx.room.RoomDatabase { *; }"
+            "extraProguardRules": "-keep class androidx.work.** { *; }\n-keep class * extends androidx.room.RoomDatabase { *; }",
+            "enableMinifyInReleaseBuilds": false
           }
         }
       ],
@@ -70,16 +71,10 @@
       [
         "@react-native-google-signin/google-signin",
         {
-          "iosUrlScheme": "com.googleusercontent.apps.YOUR_IOS_CLIENT_ID"
+          "iosUrlScheme": "com.googleusercontent.apps.885274801224-7ud18tvqr1u4b1q82smmkaeag0ln02c0"
         }
       ],
       "expo-video",
-      [
-        "@stripe/stripe-react-native",
-        {
-          "enableGooglePay": true
-        }
-      ],
       "expo-sharing"
     ],
     "extra": {
@@ -87,8 +82,9 @@
       "supabaseAnonKey": "sb_publishable_u1ODuKbdMUAjBYzxAnxNvg_DOc0qDcS",
       "googleWebClientId": "885274801224-7ud18tvqr1u4b1q82smmkaeag0ln02c0.apps.googleusercontent.com",
       "eas": {
-        "projectId": "03817903-db99-4393-a47e-f5308c1262a3"
+        "projectId": "066f41a6-35ef-4a84-b401-ebd50dcd3608"
       }
-    }
+    },
+    "owner": "developerke25"
   }
 }

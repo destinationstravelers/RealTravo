@@ -13,9 +13,10 @@ import { Btn, Card, Input, Label, Chip, Muted } from '../../components/ui';
 import CountryPicker from '../../components/CountryPicker';
 import SelectField from '../../components/SelectField';
 import PhoneField from '../../components/PhoneField';
-import { DAYS, DAY_NAMES, AMENITIES } from '../../lib/categories';
+import { DAYS, DAY_NAMES, AMENITIES, audienceLabel } from '../../lib/categories';
 
-const AUD = ['adult', 'child', 'foreigner', 'resident', 'group', 'vip', 'vvip', 'regular'];
+const AUD = ['adult', 'child', 'foreigner', 'resident', 'local_adult', 'local_child', 'foreign_adult', 'foreign_child', 'group', 'vip', 'vvip', 'regular'];
+const TICKET_AUD = ['local_adult', 'local_child', 'foreign_adult', 'foreign_child'];
 const KINDS = ['entrance', 'facility', 'activity', 'ticket', 'room', 'guide'];
 const UNITS = ['per_person', 'per_group', 'per_night', 'per_day'];
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -41,13 +42,13 @@ const VENUE_CATEGORIES = ['hotel', 'resort', 'campsite', 'attraction'];
 // The "main" price each category must have
 const MAIN = { hotel: 'room', resort: 'room', campsite: 'room', airbnb: 'room', guide: 'guide' }; // everything else = entrance
 const MAIN_TXT = {
-  entrance: { title: 'Entrance fee', hint: 'What guests pay to enter, in USD. Add more rows for child, foreigner, resident, etc.' },
+  entrance: { title: 'Entrance fee', hint: 'Set custom ticket rates for local adults, local children, foreign adults, and foreign children.' },
   room: { title: 'Room price', hint: 'Price per night in USD. Add a row for each room type.' },
   guide: { title: 'Guide fee', hint: 'What guests pay for the guide, in USD.' },
 };
 const UNIT_FOR = { room: 'per_night', guide: 'per_day' };
 
-const blank = (kind, price = '0') => ({ kind, label: '', audience: 'adult', unit: UNIT_FOR[kind] || 'per_person', price, is_optional: kind === 'facility' || kind === 'activity', is_available: true, available_units: '', max_guests: '', description: '', photo_url: null, photo_urls: [] });
+const blank = (kind, price = '0') => ({ kind, label: '', audience: ['entrance', 'ticket'].includes(kind) ? 'local_adult' : 'adult', unit: UNIT_FOR[kind] || 'per_person', price, is_optional: kind === 'facility' || kind === 'activity', is_available: true, available_units: '', max_guests: '', description: '', photo_url: null, photo_urls: [] });
 
 const hoursFrom = (l) => Object.fromEntries(DAYS.map((d) => [d, l?.opening_hours?.[d] ?? (l ? (l.open_days?.includes(d) ? { open: l.open_time?.slice(0, 5) || '08:00', close: l.close_time?.slice(0, 5) || '18:00' } : { closed: true }) : { open: '08:00', close: '18:00' })]));
 
@@ -171,12 +172,14 @@ export default function ListingForm({ route, navigation }) {
   const addPrice = (kind) => setPrices((p) => [...p, blank(kind)]);
   const addMainPrice = () => setPrices((p) => {
     const used = p.filter((x) => x.kind === mainKind).map((x) => x.audience);
-    return [...p, { ...blank(mainKind, ''), audience: AUD.find((a) => !used.includes(a)) || 'adult' }];
+    const audiences = mainKind === 'entrance' ? TICKET_AUD : AUD;
+    return [...p, { ...blank(mainKind, ''), audience: audiences.find((a) => !used.includes(a)) || 'adult' }];
   });
   const updPrice = (i, k, v) => setPrices((p) => p.map((x, j) => (j === i
     ? { ...x, [k]: v, ...(k === 'kind' && v === 'room' ? { unit: 'per_night' } : {}), ...(k === 'photo_urls' ? { photo_url: v[0] || null } : {}), seed: false }
     : x)));
   const cycle = (arr, cur) => arr[(arr.indexOf(cur) + 1) % arr.length];
+  const audienceOptions = (kind) => ['entrance', 'ticket'].includes(kind) ? [...TICKET_AUD, ...AUD.filter((a) => !TICKET_AUD.includes(a))] : AUD;
   const needsDetails = (k) => k === 'facility' || k === 'activity';
   const needsOptionPhotos = (k) => ['room', 'facility', 'activity'].includes(k);
   const isVenueAttraction = f.category === 'attraction';
@@ -337,7 +340,7 @@ export default function ListingForm({ route, navigation }) {
     const row = { provider_id: providerId, owner_id: session.user.id, city: provider?.city || listing?.city || null, category: f.category, title: f.title, description: f.description, country: parentVenue?.country || f.country, region: parentVenue?.region || f.region, location_name: parentVenue?.location_name || f.location_name, lat: parentVenue?.lat ?? f.lat, lng: parentVenue?.lng ?? f.lng, google_place_id: parentVenue?.google_place_id || f.google_place_id,
       parent_listing_id: ['airbnb', 'event'].includes(f.category) ? parentListingId || null : null,
       rooms_count: f.category === 'airbnb' ? prices.filter((p) => p.kind === 'room').reduce((n, p) => n + (Number(p.available_units) || 0), 0) || listing?.rooms_count || 1 : null,
-      opening_hours: parentVenue?.opening_hours || f.hours, open_days: parentVenue?.open_days || openDays, open_time: parentVenue?.open_time || (sched === 'tour' ? f.tour_time : first.open), close_time: parentVenue?.close_time || first.close, entrance_fee_free: isFree, accommodation_available: isVenueAttraction ? false : f.accommodation_available, facilities: isVenueAttraction ? [] : parentVenue?.facilities || amenities, photos: f.photos, event_date: eventIso, schedule_type: sched, starts_on: (sched === 'range' || sched === 'tour') ? f.starts_on : null, ends_on: (sched === 'range' || sched === 'tour') ? f.ends_on : null,
+      opening_hours: parentVenue?.opening_hours || f.hours, open_days: parentVenue?.open_days || openDays, open_time: parentVenue?.open_time || (sched === 'tour' ? f.tour_time : first.open), close_time: parentVenue?.close_time || first.close, entrance_fee_free: isFree, accommodation_available: isVenueAttraction ? false : f.accommodation_available, facilities: parentVenue?.facilities || amenities, photos: f.photos, event_date: eventIso, schedule_type: sched, starts_on: (sched === 'range' || sched === 'tour') ? f.starts_on : null, ends_on: (sched === 'range' || sched === 'tour') ? f.ends_on : null,
       daily_limit: f.daily_limit ? Number(f.daily_limit) : null,
       pickup_times: ['guide', 'activity'].includes(f.category) ? f.pickup_times : [],
       meeting_point: ['guide', 'activity'].includes(f.category) ? (f.meeting_point.trim() || null) : null,
@@ -382,7 +385,7 @@ export default function ListingForm({ route, navigation }) {
         {renderOptionPhotos(i, p)}
       </>}
       <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-        <Chip label={p.audience} onPress={() => updPrice(i, 'audience', cycle(AUD, p.audience))} />
+        <Chip label={audienceLabel(p.audience)} onPress={() => updPrice(i, 'audience', cycle(audienceOptions(mainKind), p.audience))} />
         <Chip label={p.unit.replace('_', ' ')} onPress={mainKind === 'room' ? undefined : () => updPrice(i, 'unit', cycle(UNITS, p.unit))} />
       </View>
       <View style={{ flexDirection: 'row', alignItems: 'center' }}>
@@ -406,7 +409,7 @@ export default function ListingForm({ route, navigation }) {
   const renderExtraRow = ({ p, i }) => (
     <Card key={p.id || `price-${i}`} style={{ marginHorizontal: 0 }}>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
-        <Chip label={p.kind} onPress={() => updPrice(i, 'kind', cycle(KINDS, p.kind))} /><Chip label={p.audience} onPress={() => updPrice(i, 'audience', cycle(AUD, p.audience))} />
+        <Chip label={p.kind} onPress={() => updPrice(i, 'kind', cycle(KINDS, p.kind))} /><Chip label={audienceLabel(p.audience)} onPress={() => updPrice(i, 'audience', cycle(audienceOptions(p.kind), p.audience))} />
         <Chip label={p.unit.replace('_', ' ')} onPress={p.kind === 'room' ? undefined : () => updPrice(i, 'unit', cycle(UNITS, p.unit))} /><Chip label={p.is_optional ? 'optional' : 'required'} onPress={() => updPrice(i, 'is_optional', !p.is_optional)} />
       </View>
       <Input placeholder={p.kind === 'room' ? 'Accommodation type (e.g. lodge, family room, tent)' : needsDetails(p.kind) ? 'Name (e.g. Boat ride, game drive)' : 'Label (e.g. Parking, camera pass)'} value={p.label} onChangeText={(v) => updPrice(i, 'label', v)} />
@@ -535,12 +538,10 @@ export default function ListingForm({ route, navigation }) {
       {activityRows.map(renderExtraRow)}
       <Btn kind="ghost" title="＋ Add activity" onPress={() => addPrice('activity')} />
 
-      {!isVenueAttraction && <>
-        <Label>Facilities</Label>
-        <Muted>Each facility has its own details, photos, and availability setting.</Muted>
-        {facilityRows.map(renderExtraRow)}
-        <Btn kind="ghost" title="＋ Add facility" onPress={() => addPrice('facility')} />
-      </>}
+      <Label>Facilities</Label>
+      <Muted>Each facility has its own details, photos, and availability setting. Attractions can offer facilities but not accommodation.</Muted>
+      {facilityRows.map(renderExtraRow)}
+      <Btn kind="ghost" title="＋ Add facility" onPress={() => addPrice('facility')} />
 
       <>
         <Label>Additional tickets and fees</Label>
@@ -548,12 +549,10 @@ export default function ListingForm({ route, navigation }) {
         <Btn kind="ghost" title="＋ Add ticket or fee" onPress={() => addPrice('ticket')} />
       </>
 
-      {!isVenueAttraction && <>
-        <Label>Daily limit (max guests per day, optional)</Label><Input keyboardType="number-pad" value={f.daily_limit} onChangeText={set('daily_limit')} />
-        <Label>Amenities (choose from the list)</Label>
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>{AMENITIES.map((a) => <View key={a} style={{ marginBottom: 6 }}><Chip label={a} active={f.amenities.includes(a)} onPress={() => toggleAmenity(a)} /></View>)}</View>
-        <Label>Other amenities (comma separated)</Label><Input value={f.other} onChangeText={set('other')} placeholder="e.g. Rooftop bar, Bicycle hire" />
-      </>}
+      <Label>Daily limit (max guests per day, optional)</Label><Input keyboardType="number-pad" value={f.daily_limit} onChangeText={set('daily_limit')} />
+      <Label>Amenities (choose from the list)</Label>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>{AMENITIES.map((a) => <View key={a} style={{ marginBottom: 6 }}><Chip label={a} active={f.amenities.includes(a)} onPress={() => toggleAmenity(a)} /></View>)}</View>
+      <Label>Other amenities (comma separated)</Label><Input value={f.other} onChangeText={set('other')} placeholder="e.g. Rooftop bar, Bicycle hire" />
 
       {['guide', 'activity'].includes(f.category) && <>
         <Label>Meeting or pickup point</Label>
