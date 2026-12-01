@@ -6,6 +6,7 @@ import { useWishlist } from '../lib/wishlist';
 import { useAuth } from '../lib/AuthContext';
 import ShareButton from './ShareButton';
 import Img from './Img';
+import { categoryLabel } from '../lib/categories';
 
 export const Btn = ({ title, onPress, kind = 'primary', disabled, style }) => (
   <TouchableOpacity disabled={disabled} onPress={onPress} style={[s.btn, kind === 'ghost' && s.ghost, kind === 'danger' && { backgroundColor: C.danger }, disabled && { opacity: 0.5 }, style]}>
@@ -69,7 +70,7 @@ export const ListingCard = ({ item, onPress }) => {
     </View>
     <View style={{ padding: 12 }}>
       <Text style={{ fontWeight: '700', fontSize: 16, color: C.text }}>{item.title}</Text>
-      <Muted>{item.category} · {item.region || item.country}</Muted>
+      <Muted>{categoryLabel(item.category, item.accommodation_available)} · {item.region || item.country}</Muted>
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 6 }}>
         <Text>⭐ {Number(item.rating_avg || 0).toFixed(1)} ({item.rating_count})</Text>
         <Text style={{ fontWeight: '700', color: C.primary }}>{priceText(item.from_price, formatMoney)}</Text>
@@ -89,7 +90,7 @@ export const MiniCard = ({ item, onPress }) => {
     </View>
     <View style={{ padding: 10 }}>
       <Text numberOfLines={1} style={{ fontWeight: '700', color: C.text }}>{item.title}</Text>
-      <Muted>{item.region || item.country}{item.distance_km != null ? ` · ${Math.round(item.distance_km)} km` : ''}</Muted>
+      <Muted>{categoryLabel(item.category, item.accommodation_available)} · {item.region || item.country}{item.distance_km != null ? ` · ${Math.round(item.distance_km)} km` : ''}</Muted>
       <Text style={{ marginTop: 4 }}>⭐ {Number(item.rating_avg || 0).toFixed(1)}  <Text style={{ color: C.primary, fontWeight: '700' }}>{priceText(item.from_price, formatMoney)}</Text></Text>
     </View>
     </TouchableOpacity>

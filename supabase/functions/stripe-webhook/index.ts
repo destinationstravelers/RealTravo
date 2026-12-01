@@ -91,39 +91,22 @@ Deno.serve(async (request) => {
   if (claimError) return json({ error: claimError.message }, 500);
   if (!claimed) return json({ received: true });
 
-  const notify = async (userId: string, title: string, body: string, urgent = false) => {
-    const { error } = await admin.from('notifications').insert({
-      user_id: userId,
-      title,
-      body,
-      urgent,
-      channel: urgent ? ['in_app', 'email', 'sms', 'whatsapp'] : ['in_app', 'email'],
-    });
-    if (error) console.error('Stripe payment notification failed:', error.message);
-  };
-
   try {
     if (claimed.purpose === 'booking' && claimed.booking_id) {
-      const { data: booking, error } = await admin.from('bookings')
+      const { error } = await admin.from('bookings')
         .update({ payment_status: 'paid' })
         .eq('id', claimed.booking_id)
-        .select('*, listings(owner_id,title)')
-        .single();
+        .eq('user_id', claimed.user_id);
       if (error) throw error;
-      await notify(booking.listings.owner_id, 'New paid booking', `${booking.listings.title}: respond by ${new Date(booking.respond_by).toLocaleString()}`, booking.urgent);
-      await notify(booking.user_id, 'Payment received', 'Waiting for the host to accept.');
     } else if (claimed.purpose === 'package' && claimed.package_id) {
       const { error: packageError } = await admin.from('trip_packages')
         .update({ payment_status: 'paid' }).eq('id', claimed.package_id);
       if (packageError) throw packageError;
-      const { data: bookings, error } = await admin.from('bookings')
+      const { error } = await admin.from('bookings')
         .update({ payment_status: 'paid' })
         .eq('package_id', claimed.package_id)
-        .select('*, listings(owner_id,title)');
+        .eq('user_id', claimed.user_id);
       if (error) throw error;
-      for (const booking of bookings || []) {
-        await notify(booking.listings.owner_id, 'New package booking', `${booking.listings.title}: respond by ${new Date(booking.respond_by).toLocaleString()}`);
-      }
     } else if (claimed.purpose === 'transfer') {
       const transferId = intent.metadata?.transfer_id;
       if (!transferId) throw new Error('Stripe payment is missing its transfer reference');

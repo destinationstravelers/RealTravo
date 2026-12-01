@@ -59,6 +59,10 @@ Deno.serve(async (req) => {
       if (!recipient) throw new Error('The booking has no email address.');
 
       const body = String(notification.body || '');
+      const isPendingPayment = notification.data?.type === 'booking_pending_payment';
+      const action = isPendingPayment
+        ? '\n\nOpen RealTravo → My Trips → Pending, then choose Pay now to complete your booking.'
+        : '';
       const response = await fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: {
@@ -70,8 +74,8 @@ Deno.serve(async (req) => {
           from,
           to: [recipient],
           subject: notification.title,
-          text: `${body}\n\nOpen RealTravo → My bookings → Pending, then choose Pay now to complete your booking.`,
-          html: `<div style="font-family:Arial,sans-serif;line-height:1.6;color:#14231c"><h2>${escapeHtml(notification.title)}</h2><p>${escapeHtml(body)}</p><p>Open RealTravo → My bookings → Pending, then choose <b>Pay now</b> to complete your booking.</p></div>`,
+          text: `${body}${action}`,
+          html: `<div style="font-family:Arial,sans-serif;line-height:1.6;color:#14231c"><h2>${escapeHtml(notification.title)}</h2><p>${escapeHtml(body)}</p>${isPendingPayment ? '<p>Open RealTravo → My Trips → Pending, then choose <b>Pay now</b> to complete your booking.</p>' : ''}</div>`,
         }),
       });
       if (!response.ok) throw new Error(`Email provider returned ${response.status}: ${(await response.text()).slice(0, 500)}`);

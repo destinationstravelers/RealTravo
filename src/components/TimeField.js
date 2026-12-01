@@ -13,7 +13,7 @@ export default function TimeField({ value, onChange, label }) {
     <>
       <TouchableOpacity onPress={() => setShow(true)} style={{ flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: C.primary, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, marginVertical: 4 }}>
         <Ionicons name="time-outline" size={18} color={C.primary} />
-        <Text style={{ marginLeft: 8, color: C.primary, fontWeight: '700' }}>{label ? `${label}: ` : ''}{value || '10:00'}</Text>
+        <Text style={{ marginLeft: 8, color: C.primary, fontWeight: '700' }}>{label ? `${label}: ` : ''}{value || 'Select time'}</Text>
       </TouchableOpacity>
       <PickerSheet
         visible={show} mode="time" value={d} is24Hour

@@ -6,29 +6,35 @@ import { Btn, Card, Muted, Chip, H, Loader, Stepper } from '../components/ui';
 import TimeField from '../components/TimeField';
 import DateField from '../components/DateField';
 import { scheduleProblem, ymd } from '../lib/pricing';
-import { abs, durationOf, hhmm, addDays, freeSlot, mainBlocks, addonClashes, overlapsBase, STAY } from '../lib/schedule';
+import { abs, durationOf, hhmm, addDays, mainBlocks, addonClashes, overlapsBase, STAY } from '../lib/schedule';
 import { choosePayment } from '../lib/payments';
 import { C } from '../lib/theme';
 import ListingInfoModal from '../components/ListingInfoModal';
 import { nearbyAvailableListings } from '../lib/nearbyAvailability';
 import { pickLocation } from '../lib/pickBus';
+import Img from '../components/Img';
 
 // Last step (also reachable from My Trips): stopovers, stays, activities and events.
 // No pickup here: pickup, drop-off and return belong to the main booking only.
 const GROUPS = {
-  all: { label: '🌍 All', cats: ['hotel', 'resort', 'campsite', 'airbnb', 'activity', 'event', 'guide'] },
+  all: { label: '🌍 All', cats: ['hotel', 'resort', 'campsite', 'attraction', 'airbnb', 'activity', 'event', 'guide'] },
   stopover: { label: '🛑 Stopover', cats: ['activity', 'campsite'] },
   stay: { label: '🛏️ Stays & accommodation', cats: ['hotel', 'resort', 'campsite', 'airbnb'] },
-  facilities: { label: '🏕️ Facilities', cats: ['activity'] },
-  activities: { label: '🎯 Activities & events', cats: ['activity', 'guide', 'event'] },
+  facilities: { label: '🏕️ Facilities', cats: ['hotel', 'resort', 'campsite', 'activity'] },
+  activities: { label: '🎯 Activities & attractions', cats: ['activity', 'attraction', 'guide', 'event'] },
 };
 const GAP = 30; // minutes between add-ons
 const PAGE_SIZE = 8;
+const CAT_BADGE = {
+  hotel: '🏨 Hotel', resort: '🌴 Resort', campsite: '🏕️ Campsite',   attraction: '🎯 Attraction', airbnb: '🏠 Airbnb · Accommodation',
+  activity: '🎯 Activity', guide: '🧭 Guide', event: '🎟️ Event',
+};
 
 export default function AddOns({ route, navigation }) {
   const { session, profile, formatMoney } = useAuth();
   const { listing, draft, main } = route.params;          // draft = not saved yet, main = already saved booking
   const contactPhone = draft?.contactPhone || main?.contact_phone || profile?.phone || null;
+  const contactEmail = session?.user?.email || session?.user?.user_metadata?.email || null;
   const guests = draft?.guests || main.guests; const date = draft?.start || main.start_date; const endDate = draft?.end || main.end_date; const nights = draft?.days || main.nights || 1;
   const mainTime = draft?.time || (main?.start_time ? main.start_time.slice(0, 5) : '10:00');
   const useBalance = draft?.useBalance;
@@ -53,33 +59,46 @@ export default function AddOns({ route, navigation }) {
     if (chosen[l.id]) return setChosen(({ [l.id]: _, ...rest }) => rest);           // untick
     const { data: prices, error: priceError } = await supabase.from('listing_prices').select('*').eq('listing_id', l.id);
     if (priceError) return Alert.alert('Could not load add-on', priceError.message);
-    const req = (prices || []).filter((p) => !p.is_optional); const picked = req.length ? req : (prices || []).sort((a, b) => a.price - b.price).slice(0, 1);
+    const activePrices = (prices || []).filter((p) => p.is_available !== false
+      && !(l.category === 'attraction' && ['room', 'facility'].includes(p.kind)));
     const { data: info, error: infoError } = await supabase.from('listings').select('id,title,category,opening_hours,event_date,schedule_type,starts_on,ends_on,open_time,duration_minutes,accommodation_available,pickup_times,meeting_point,meeting_point_lat,meeting_point_lng,pickup_from_guest_location').eq('id', l.id).single();
     if (infoError) return Alert.alert('Could not load add-on', infoError.message);
     const ev = info && (info.category === 'event' || info.schedule_type === 'one_time') && info.event_date ? new Date(info.event_date) : null;
-    const taken = Object.values(chosen).map(blockOf);        // only other add-ons matter
-    const slot = ev ? { date: ymd(ev), time: hhmm(ev.getHours() * 60 + ev.getMinutes()) } : (freeSlot(taken, date, date, durationOf(info || l), GAP) || { date, time: '09:00' });
-    const isStay = STAY.includes(l.category) || info.accommodation_available;
-    const optional = (prices || []).filter((p) => p.is_optional && (isStay ? p.kind === 'room' : ['entrance', 'ticket', 'facility', 'activity'].includes(p.kind)));
+    const slot = ev ? { date: ymd(ev), time: hhmm(ev.getHours() * 60 + ev.getMinutes()) } : { date, time: '' };
+    const isStay = l.category !== 'attraction' && (STAY.includes(l.category) || info.accommodation_available);
+    const roomOptions = activePrices.filter((p) => p.kind === 'room').sort((a, b) => Number(a.price) - Number(b.price));
+    const selectedRoom = isStay ? roomOptions.find((p) => (Number(p.max_guests) || 1) * (Number(p.available_units) || 1) >= guests) || roomOptions[0] : null;
+    const required = activePrices.filter((p) => !p.is_optional && (!isStay || p.kind !== 'room'));
+    const picked = isStay ? [...required, ...(selectedRoom ? [selectedRoom] : [])]
+      : required.length ? required : activePrices.slice().sort((a, b) => a.price - b.price).slice(0, 1);
+    const optional = isStay ? roomOptions.filter((p) => p.id !== selectedRoom?.id)
+      : activePrices.filter((p) => p.is_optional && ['entrance', 'ticket', 'facility', 'activity'].includes(p.kind));
     setChosen((c) => ({
       ...c,
       [l.id]: {
-        l, info, items: picked, optional, date, time: slot.time, nights: 1, fixed: !!ev,
+        l, info, items: picked, optional, date, time: slot.time, nights: 1,
+        rooms: selectedRoom ? Math.max(1, Math.ceil(guests / (Number(selectedRoom.max_guests) || 1))) : 1,
+        fixed: !!ev,
         meetingMode: 'meet',
         meetingPoint: info.meeting_point || l.location_name || l.region || null,
         meetingLat: info.meeting_point_lat ?? null,
         meetingLng: info.meeting_point_lng ?? null,
         pickupPoint: null,
-        pickupTime: info.pickup_times?.[0] || slot.time,
+        pickupTime: '',
       },
     }));
   };
   const setField = (id, patch) => setChosen((c) => ({ ...c, [id]: { ...c[id], ...patch } }));
   const togglePrice = (id, price) => setChosen((c) => {
     const item = c[id]; const selected = item.items.some((p) => p.id === price.id);
-    return { ...c, [id]: { ...item, items: selected ? item.items.filter((p) => p.id !== price.id) : [...item.items, price] } };
+    const items = selected
+      ? item.items.filter((p) => p.id !== price.id)
+      : price.kind === 'room'
+        ? [...item.items.filter((p) => p.kind !== 'room'), price]
+        : [...item.items, price];
+    return { ...c, [id]: { ...item, items, ...(price.kind === 'room' ? { rooms: Math.max(1, Math.ceil(guests / (Number(price.max_guests) || 1))) } : {}) } };
   });
-  const lineTotal = (c) => c.items.reduce((s, p) => s + Number(p.price) * (p.unit === 'per_group' ? 1 : guests) * (['per_night', 'per_day'].includes(p.unit) ? c.nights : 1), 0);
+  const lineTotal = (c) => c.items.reduce((s, p) => s + Number(p.price) * (p.kind === 'room' ? c.rooms : p.unit === 'per_group' ? 1 : guests) * (['per_night', 'per_day'].includes(p.unit) ? c.nights : 1), 0);
   const extras = Object.values(chosen);
   const extrasTotal = extras.reduce((s, c) => s + lineTotal(c), 0);
   const transferPrice = t?.price || 0;
@@ -88,10 +107,18 @@ export default function AddOns({ route, navigation }) {
   /* ---------- checks: dates, opening hours, and add-ons not clashing with each other ---------- */
   const problems = [];
   extras.forEach((c) => {
+    if (!c.time) problems.push(`${c.l.title}: choose a time.`);
     const p = c.info ? scheduleProblem(c.info, c.date, c.time) : null; if (p) problems.push(`${c.l.title}: ${p}`);
     if (c.date !== date) problems.push(`${c.l.title}: add-ons must use the main booking date (${date}).`);
+    const room = c.items.find((price) => price.kind === 'room');
+    if (STAY.includes(c.l.category) || (c.info?.accommodation_available && c.l.category !== 'attraction')) {
+      if (!room) problems.push(`${c.l.title}: choose a room type.`);
+      else if (c.rooms * (Number(room.max_guests) || 1) < guests) problems.push(`${c.l.title}: select enough rooms for everyone.`);
+    }
     if (['guide', 'activity'].includes(c.l.category) && c.meetingMode === 'pickup' && !c.pickupPoint)
       problems.push(`${c.l.title}: choose the activity pickup location.`);
+    if (['guide', 'activity'].includes(c.l.category) && c.meetingMode === 'pickup' && !c.pickupTime)
+      problems.push(`${c.l.title}: choose the activity pickup time.`);
     if (['guide', 'activity'].includes(c.l.category) && c.meetingMode !== 'pickup' && !c.meetingPoint)
       problems.push(`${c.l.title}: choose the host meeting point.`);
   });
@@ -106,15 +133,33 @@ export default function AddOns({ route, navigation }) {
     setBusy(true);
     try {
       const toCheck = [...(draft ? [{ l: listing, from: date, to: endDate }] : []), ...extras.map((c) => ({ l: c.l, from: c.date, to: c.nights > 1 ? addDays(c.date, c.nights - 1) : c.date }))];
+      let mainRoomItem = null;
+      if (draft && draft.items.length) {
+        const { data: selectedPrices, error: selectedPricesError } = await supabase.from('listing_prices')
+          .select('id,kind,label').in('id', draft.items.map((item) => item.price_id));
+        if (selectedPricesError) throw selectedPricesError;
+        const roomPrice = (selectedPrices || []).find((price) => price.kind === 'room');
+        mainRoomItem = roomPrice ? draft.items.find((item) => item.price_id === roomPrice.id) : null;
+      }
       for (const x of toCheck) {
         const { data: left, error: availabilityError } = await supabase.rpc('get_availability', { p_listing: x.l.id, p_start: x.from, p_end: x.to });
         if (availabilityError) throw availabilityError;
         if (typeof left === 'number' && left < guests) throw new Error(`${x.l.title} has only ${left} places left for those dates.`);
+        const chosen = extras.find((item) => item.l.id === x.l.id);
+        const room = chosen?.items.find((price) => price.kind === 'room');
+        const selectedRoomQuantity = x.l.id === listing.id ? mainRoomItem?.quantity : chosen?.rooms;
+        const roomPriceId = room?.id || (x.l.id === listing.id && mainRoomItem ? mainRoomItem.price_id : null);
+        if (roomPriceId) {
+          const roomAvailability = await supabase.rpc('get_price_availability', { p_price: roomPriceId, p_start: x.from, p_end: x.to });
+          if (roomAvailability.error) throw roomAvailability.error;
+          if (typeof roomAvailability.data === 'number' && roomAvailability.data < selectedRoomQuantity)
+            throw new Error(`${x.l.title} has only ${roomAvailability.data} rooms of this type available for those dates.`);
+        }
       }
       let pkg = null;
       if (needPkg) {
         let pickAt = null; if (t) { const [h, m] = t.pickupTime.split(':').map(Number); const pt = new Date(`${date}T00:00:00`); pt.setHours(h, m, 0, 0); pickAt = pt.toISOString(); }
-        const r = await supabase.from('trip_packages').insert({ user_id: session.user.id, people: guests, start_date: date, end_date: endDate, contact_phone: contactPhone,
+        const r = await supabase.from('trip_packages').insert({ user_id: session.user.id, people: guests, start_date: date, end_date: endDate, contact_phone: contactPhone, contact_email: contactEmail,
           trip_type: t?.tripType || null,
           pickup_location: t?.pickup?.label || null, pickup_lat: t?.pickup?.lat ?? null, pickup_lng: t?.pickup?.lng ?? null, pickup_time: pickAt,
           dropoff_location: t?.dropoff?.label || null, dropoff_lat: t?.dropoff?.lat ?? null, dropoff_lng: t?.dropoff?.lng ?? null,
@@ -125,7 +170,7 @@ export default function AddOns({ route, navigation }) {
       let mainRow = main;
       if (draft) {
         const r = await supabase.from('bookings').insert({ user_id: session.user.id, listing_id: listing.id, package_id: pkg?.id || null, urgent: draft.urgent, guests, start_date: date, end_date: endDate, nights,
-          start_time: mainTime + ':00', note: draft.note, contact_phone: contactPhone, contact_email: session.user.email || null, subtotal: draft.subtotal, discount: draft.discount, total: draft.total,
+          start_time: mainTime + ':00', note: draft.note, contact_phone: contactPhone, contact_email: contactEmail, subtotal: draft.subtotal, discount: draft.discount, total: draft.total,
           // pickup, drop-off and return are saved on the main booking only
           trip_type: t?.tripType || null,
           pickup_location: draft.meetingMode === 'pickup' ? (draft.transfer?.pickup?.label || null) : (draft.meetingPoint || null),
@@ -138,7 +183,10 @@ export default function AddOns({ route, navigation }) {
           return_date: t?.returnDate || null, return_time: t?.returnTime ? t.returnTime + ':00' : null }).select().single();
         if (r.error) throw r.error; mainRow = r.data;
         if (t?.dropoff) { const dr = await supabase.from('booking_dropoffs').insert({ booking_id: mainRow.id, user_id: session.user.id, dropoff_location: t.dropoff.label, dropoff_lat: t.dropoff.lat, dropoff_lng: t.dropoff.lng }); if (dr.error) throw dr.error; }
-        if (draft.items.length) await supabase.from('booking_items').insert(draft.items.map((i) => ({ ...i, booking_id: mainRow.id })));
+        if (draft.items.length) {
+          const itemsResult = await supabase.from('booking_items').insert(draft.items.map((i) => ({ ...i, booking_id: mainRow.id })));
+          if (itemsResult.error) throw itemsResult.error;
+        }
       }
       for (const c of extras) {
         const total = lineTotal(c); const end = c.nights > 1 ? addDays(c.date, c.nights - 1) : c.date;
@@ -149,15 +197,19 @@ export default function AddOns({ route, navigation }) {
           pickup_lng: c.meetingMode === 'pickup' ? c.pickupPoint?.lng ?? null : c.meetingLng,
           pickup_time: c.meetingMode === 'pickup' ? (c.pickupTime || c.time) + ':00' : c.time + ':00',
           meeting_point: c.meetingMode === 'pickup' ? c.pickupPoint?.label || null : c.meetingPoint,
-          contact_phone: contactPhone, contact_email: session.user.email || null, subtotal: total, total }).select().single();
+          contact_phone: contactPhone, contact_email: contactEmail, subtotal: total, total }).select().single();
         if (r.error) throw r.error;
-        await supabase.from('booking_items').insert(c.items.map((p) => ({ booking_id: r.data.id, price_id: p.id, label: p.label, quantity: guests, unit_price: p.price,
-          amount: Number(p.price) * (p.unit === 'per_group' ? 1 : guests) * (['per_night', 'per_day'].includes(p.unit) ? c.nights : 1) })));
+        const bookingItems = await supabase.from('booking_items').insert(c.items.map((p) => {
+          const quantity = p.kind === 'room' ? c.rooms : p.unit === 'per_group' ? 1 : guests;
+          return { booking_id: r.data.id, price_id: p.id, label: p.label, quantity, unit_price: p.price,
+            amount: Number(p.price) * quantity * (['per_night', 'per_day'].includes(p.unit) ? c.nights : 1) };
+        }));
+        if (bookingItems.error) throw bookingItems.error;
       }
       if (!payNow) { Alert.alert('Booking pending', 'Open My bookings → Pending and tap Pay now to complete your booking before it expires.'); toTrips(); return; }
       choosePayment(navigation, pkg
-        ? { purpose: 'package', packageId: pkg.id }
-        : { purpose: 'booking', bookingId: mainRow.id, useBalance });
+        ? { purpose: 'package', packageId: pkg.id, expectedTotal: grand }
+        : { purpose: 'booking', bookingId: mainRow.id, useBalance, expectedTotal: grand });
     } catch (e) { Alert.alert('Could not save', e.message); } finally { setBusy(false); }
   };
 
@@ -169,18 +221,45 @@ export default function AddOns({ route, navigation }) {
       <View style={{ flexDirection: 'row', paddingHorizontal: 12, flexWrap: 'wrap' }}>{Object.entries(GROUPS).map(([k, g]) => <Chip key={k} label={g.label} active={group === k} onPress={() => { setGroup(k); setPage(0); }} />)}</View>
       <Muted style={{ marginHorizontal: 12, marginTop: 6 }}>Within 40 km of {listing.title}. Available places are checked for {date}; add-on dates are locked to this booking day.</Muted>
       {near === null ? <Loader /> : near.length === 0 ? <Muted style={{ textAlign: 'center', margin: 20 }}>Nothing nearby yet.</Muted> :
-        near.map((l) => { const c = chosen[l.id]; return (
-          <Card key={l.id} style={{ padding: 10, borderWidth: 2, borderColor: c ? C.primary : C.border }}>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' }}>{near.map((l) => { const c = chosen[l.id]; return (
+          <Card key={l.id} style={{ width: '49%', marginHorizontal: 0, padding: 0, overflow: 'hidden', borderWidth: 2, borderColor: c ? C.primary : C.border }}>
             <TouchableOpacity onPress={() => toggle(l)} activeOpacity={0.75}>
-              <Text style={{ fontWeight: '700' }}>{c ? '☑️ ' : '⬜ '}{l.title}</Text>
-              <Muted>{l.category} · {l.distance_km.toFixed(1)} km away · from {l.from_price != null ? formatMoney(l.from_price) : 'On request'}{c ? ' · selected' : ''}</Muted>
+              <View>
+                <Img uri={l.photos?.[0] || null} category={l.category} style={{ height: 105 }} />
+                <View style={{ position: 'absolute', left: 10, top: 10, backgroundColor: 'rgba(16,34,46,0.78)', borderRadius: 12, paddingHorizontal: 10, paddingVertical: 4 }}>
+                  <Text style={{ color: '#fff', fontSize: 12, fontWeight: '700' }}>{CAT_BADGE[l.category] || l.category}</Text>
+                </View>
+                <View style={{ position: 'absolute', right: 10, top: 10, width: 28, height: 28, borderRadius: 14, backgroundColor: c ? C.primary : 'rgba(255,255,255,0.9)', alignItems: 'center', justifyContent: 'center' }}>
+                  <Text style={{ color: c ? '#fff' : C.muted, fontWeight: '800' }}>{c ? '✓' : '+'}</Text>
+                </View>
+              </View>
+              <View style={{ padding: 12 }}>
+                <Text numberOfLines={2} style={{ fontWeight: '800', fontSize: 15 }}>{l.title}</Text>
+                <Muted numberOfLines={2}>{l.location_name || l.region}{l.country ? `, ${l.country}` : ''}</Muted>
+                <Muted>{l.distance_km != null ? `${Number(l.distance_km).toFixed(1)} km away · ` : ''}From {l.from_price != null ? formatMoney(l.from_price) : 'On request'}</Muted>
+              </View>
             </TouchableOpacity>
             {c && <>
               <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                <DateField style={{ flex: 1, marginRight: 8 }} value={new Date(c.date + 'T12:00:00')} disabled suffix=" (booking date)" />
+                <DateField style={{ flex: 1, marginRight: 8 }} value={c.date ? new Date(c.date + 'T12:00:00') : null} disabled suffix=" (booking date)" />
                 {c.fixed ? <Text style={{ fontWeight: '700' }}>🕒 {c.time}</Text> : <TimeField value={c.time} onChange={(x) => setField(l.id, { time: x })} />}
               </View>
-              {(STAY.includes(l.category) || c.info?.accommodation_available) && <Stepper label="Nights" value={c.nights} onChange={(n) => setField(l.id, { nights: n })} min={1} max={30} />}
+              {(STAY.includes(l.category) || (c.info?.accommodation_available && l.category !== 'attraction')) && <>
+                <Stepper label="Nights" value={c.nights} onChange={(n) => setField(l.id, { nights: n })} min={1} max={30} />
+                <Label>Final booked night</Label>
+                <DateField
+                  value={new Date(`${addDays(c.date, c.nights - 1)}T12:00:00`)}
+                  minimumDate={new Date(`${c.date}T12:00:00`)}
+                  onChange={(d) => setField(l.id, { nights: Math.max(1, Math.round((d.getTime() - new Date(`${c.date}T12:00:00`).getTime()) / 86400000) + 1) })}
+                />
+                {c.items.find((price) => price.kind === 'room') && <Stepper
+                  label="Rooms"
+                  value={c.rooms}
+                  onChange={(n) => setField(l.id, { rooms: n })}
+                  min={1}
+                  max={Number(c.items.find((price) => price.kind === 'room').available_units) || 99}
+                />}
+              </>}
               {['guide', 'activity'].includes(l.category) && (
                 <View style={{ marginTop: 8 }}>
                   <Muted>Meeting point and time</Muted>
@@ -204,7 +283,7 @@ export default function AddOns({ route, navigation }) {
               )}
               {!!c.optional.length && <View style={{ marginTop: 6 }}>
                 <Muted>Optional rooms, facilities and activities</Muted>
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>{c.optional.map((p) => <Chip key={p.id} label={`${c.items.some((item) => item.id === p.id) ? '✓ ' : '+ '}${p.label} · ${formatMoney(p.price)}`} active={c.items.some((item) => item.id === p.id)} onPress={() => togglePrice(l.id, p)} />)}</View>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>{c.optional.map((p) => <Chip key={p.id} label={`${c.items.some((item) => item.id === p.id) ? '✓ ' : '+ '}${p.label} · ${formatMoney(p.price)}${p.kind === 'room' ? ` · ${p.max_guests || 1} guests/room` : ''}`} active={c.items.some((item) => item.id === p.id)} onPress={() => togglePrice(l.id, p)} />)}</View>
               </View>}
               <Muted>{formatMoney(lineTotal(c))} for {guests} {guests === 1 ? 'guest' : 'guests'}</Muted>
               {overlapsBase(blockOf(c), baseBlocks) && <Muted style={{ color: C.ok }}>ℹ️ This is during your main booking. That's allowed.</Muted>}
@@ -213,7 +292,7 @@ export default function AddOns({ route, navigation }) {
               <Btn style={{ flex: 1, marginHorizontal: 3, marginVertical: 0 }} kind="ghost" title="Details" onPress={() => setDetailItem(l)} />
               <Btn style={{ flex: 1, marginHorizontal: 3, marginVertical: 0 }} title={c ? 'Remove' : 'Add'} onPress={() => toggle(l)} />
             </View>
-          </Card>); })}
+          </Card>); })}</View>}
       {near !== null && (page > 0 || hasMore) && <View style={{ flexDirection: 'row', alignItems: 'center', marginHorizontal: 12, marginBottom: 8 }}>
         <Btn style={{ flex: 1 }} kind="ghost" title="← Previous" disabled={page === 0} onPress={() => setPage((n) => Math.max(0, n - 1))} />
         <Text style={{ paddingHorizontal: 10, fontWeight: '700' }}>Page {page + 1}</Text>

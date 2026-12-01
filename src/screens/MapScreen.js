@@ -8,12 +8,13 @@ import { CATS } from '../lib/categories';
 import { tr } from '../i18n';
 import { C } from '../lib/theme';
 
-const PIN = { hotel: 'blue', campsite: 'green', airbnb: 'red', activity: 'violet', event: 'yellow', guide: 'cyan' };
+const PIN = { hotel: 'blue', campsite: 'green', attraction: 'orange', airbnb: 'red', activity: 'violet', event: 'yellow', guide: 'cyan' };
 export default function MapScreen({ navigation }) {
   const [rows, setRows] = useState([]); const [cat, setCat] = useState(null);
   useEffect(() => {
     let q = supabase.from('listing_cards').select('*').not('lat', 'is', null).limit(200);
-    if (cat) q = q.eq('category', cat);
+    if (cat === 'accommodation') q = q.or('category.eq.airbnb,accommodation_available.eq.true');
+    else if (cat) q = q.eq('category', cat);
     q.then(({ data }) => setRows(data || []));
   }, [cat]);
   return (

@@ -59,9 +59,10 @@ function TripRow({ b, navigation, onPay, onCancel, feePct, formatMoney }) {
     : statusStyle(b.status);
   const a = dayParts(b.start_date);
   const e = !same(b.start_date, b.end_date) ? dayParts(b.end_date) : null;
-  const unpaid = b.payment_status === 'unpaid' && b.status === 'pending';
+  const unpaid = b.payment_status === 'unpaid' && ['pending', 'accepted'].includes(b.status);
   const paid = b.payment_status === 'paid';
   const cat = b.listings?.category; const drop = dropOf(b);
+  const stay = ['hotel', 'resort', 'campsite', 'airbnb'].includes(cat) || !!b.listings?.accommodation_available;
   const pkg = pkgOf(b); const custom = !!pkg?.is_custom;
   const gone = CANCELLED.includes(b.status);
   const canCancel = custom && !gone && b.status !== 'completed' && String(b.start_date).slice(0, 10) > ymd(new Date());
@@ -99,6 +100,17 @@ function TripRow({ b, navigation, onPay, onCancel, feePct, formatMoney }) {
           {!!b.parent_booking_id && <Tag text="Add-on" color="#4A5A52" bg="#EEF2EF" />}
           {!!b.urgent && <Tag icon="flash" text="Urgent" color="#B42318" bg="#FDECEA" />}
         </View>
+        {!!b.booking_items?.length && (
+          <View style={s.bookedItems}>
+            {b.booking_items.map((item, index) => (
+              <View key={item.id || `${item.label}-${index}`} style={s.bookedItem}>
+                <Text style={s.bookedItemLabel}>{item.label} × {item.quantity}</Text>
+                <Text style={s.bookedItemAmount}>{formatMoney(item.amount)}</Text>
+              </View>
+            ))}
+            {stay && Number(b.nights) > 0 && <Text style={s.bookedNights}>{b.nights} {Number(b.nights) === 1 ? 'night' : 'nights'}</Text>}
+          </View>
+        )}
         {b.no_show_resolution === 'pending' && (
           <Muted style={{ marginTop: 6 }}>
             Admin will contact you before deciding whether to refund your balance or release the booking earnings to the host.
@@ -174,7 +186,7 @@ export default function MyTrips({ navigation, route }) {
     } else setLoading(true);
     try {
       const today = ymd(new Date());
-      let q = supabase.from('bookings').select('*, listings(title,category,photos)').eq('user_id', session.user.id);
+      let q = supabase.from('bookings').select('*, listings(title,category,photos,accommodation_available)').eq('user_id', session.user.id);
       if (tab === 'pending') q = q.eq('status', 'pending');
       else if (tab === 'upcoming') q = q.eq('status', 'accepted').gte('end_date', today);
       else if (tab === 'completed') q = q.or(`status.eq.completed,and(status.eq.accepted,end_date.lt.${today})`);
@@ -189,18 +201,27 @@ export default function MyTrips({ navigation, route }) {
       const base = data.slice(0, PAGE_SIZE);
       const bookingIds = base.map((b) => b.id);
       const packageIds = [...new Set(base.map((b) => b.package_id).filter(Boolean))];
-      const [dropoffsResult, packagesResult] = await Promise.all([
+      const [dropoffsResult, packagesResult, itemsResult] = await Promise.all([
         bookingIds.length ? supabase.from('booking_dropoffs').select('booking_id,dropoff_location').in('booking_id', bookingIds) : Promise.resolve({ data: [], error: null }),
         packageIds.length ? supabase.from('trip_packages').select('id,is_custom,trip_type,pickup_location,pickup_time').in('id', packageIds) : Promise.resolve({ data: [], error: null }),
+        bookingIds.length ? supabase.from('booking_items').select('id,booking_id,label,quantity,unit_price,amount').in('booking_id', bookingIds) : Promise.resolve({ data: [], error: null }),
       ]);
       if (dropoffsResult.error) console.warn('Could not load booking drop-offs:', dropoffsResult.error.message);
       if (packagesResult.error) console.warn('Could not load trip details:', packagesResult.error.message);
+      if (itemsResult.error) throw itemsResult.error;
       const dropoffs = new Map((dropoffsResult.data || []).map((d) => [d.booking_id, [d]]));
       const packages = new Map((packagesResult.data || []).map((p) => [p.id, p]));
+      const items = new Map();
+      for (const item of itemsResult.data || []) {
+        const bookingItems = items.get(item.booking_id) || [];
+        bookingItems.push(item);
+        items.set(item.booking_id, bookingItems);
+      }
       const list = base.map((b) => ({
         ...b,
         booking_dropoffs: dropoffs.get(b.id) || [],
         trip_packages: packages.has(b.package_id) ? [packages.get(b.package_id)] : [],
+        booking_items: items.get(b.id) || [],
       }));
       const hasMore = data.length > PAGE_SIZE;
       setRows(list); setMore(hasMore); setOffline(false);
@@ -218,7 +239,23 @@ export default function MyTrips({ navigation, route }) {
   }, [page, session, tab, when, from, to]);
   useFocusEffect(useCallback(() => { load(); }, [load]));
 
-  const pay = async (b) => { try { choosePayment(navigation, b.package_id ? { purpose: 'package', packageId: b.package_id } : { purpose: 'booking', bookingId: b.id }); } catch (e) { Alert.alert('Error', e.message); } };
+  const pay = async (b) => {
+    try {
+      if (b.package_id) {
+        const [{ data: pkg, error: packageError }, { data: packageBookings, error: bookingsError }] = await Promise.all([
+          supabase.from('trip_packages').select('transfer_price').eq('id', b.package_id).single(),
+          supabase.from('bookings').select('total').eq('package_id', b.package_id),
+        ]);
+        if (packageError) throw packageError;
+        if (bookingsError) throw bookingsError;
+        const expectedTotal = (packageBookings || []).reduce((total, item) => total + Number(item.total || 0), 0)
+          + Number(pkg.transfer_price || 0);
+        choosePayment(navigation, { purpose: 'package', packageId: b.package_id, expectedTotal });
+      } else {
+        choosePayment(navigation, { purpose: 'booking', bookingId: b.id, expectedTotal: Number(b.total) });
+      }
+    } catch (e) { Alert.alert('Could not start payment', e.message); }
+  };
 
   const cancelItem = (b, fee) => {
     const paid = b.payment_status === 'paid';
@@ -373,6 +410,11 @@ const s = StyleSheet.create({
   tags: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 12 },
   tag: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 9, paddingVertical: 4, borderRadius: 10, marginRight: 6, marginBottom: 4 },
   tagText: { fontSize: 11.5, fontWeight: '700' },
+  bookedItems: { marginTop: 6, paddingTop: 7, borderTopWidth: 1, borderColor: '#E6ECE8' },
+  bookedItem: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginTop: 3 },
+  bookedItemLabel: { flex: 1, color: '#4A5A52', fontSize: 12.5, lineHeight: 18, marginRight: 8 },
+  bookedItemAmount: { color: C.text, fontSize: 12.5, fontWeight: '700' },
+  bookedNights: { color: '#6B7A72', fontSize: 12, marginTop: 4 },
 
   cancelInfo: { marginTop: 6, color: '#B42318', fontWeight: '700', fontSize: 13 },
   payBy: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#FEF3E2', borderRadius: 10, padding: 10, marginTop: 8 },

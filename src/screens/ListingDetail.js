@@ -15,10 +15,10 @@ import { tr } from '../i18n';
 import { C } from '../lib/theme';
 
 const W = Dimensions.get('window').width;
-const BAR_KINDS = { hotel: ['room'], resort: ['room'], airbnb: ['room'], campsite: ['entrance'], activity: ['activity', 'ticket'], event: ['ticket'], guide: ['guide'] };
+const BAR_KINDS = { hotel: ['room'], resort: ['room'], airbnb: ['room'], campsite: ['entrance'], attraction: ['entrance', 'ticket', 'activity'], activity: ['entrance', 'activity', 'ticket'], event: ['ticket'], guide: ['guide'] };
 const PER = { per_night: '/ night', per_person: '/ person', per_group: '/ group', per_day: '/ day' };
-const CAT_LABEL = { hotel: '🏨 Hotel', resort: '🌴 Resort', campsite: '⛺ Campsite', airbnb: '🏡 Airbnb', activity: '🎯 Activity', guide: '🧭 Guide', event: '🎟️ Event' };
-const ROOM_CATS = ['hotel', 'resort', 'airbnb'];
+const CAT_LABEL = { hotel: '🏨 Hotel', resort: '🌴 Resort', campsite: '⛺ Campsite', attraction: '📷 Attraction', airbnb: '🏡 Airbnb · Accommodation', activity: '🎯 Activity', guide: '🧭 Guide', event: '🎟️ Event' };
+const ROOM_CATS = ['hotel', 'resort', 'campsite', 'airbnb'];
 
 function ListingVideo({ uri }) {
   const player = useVideoPlayer(uri);
@@ -27,11 +27,13 @@ function ListingVideo({ uri }) {
 
 // What the fixed bottom bar shows: price, entrance fee or tickets, depending on the category
 function barInfo(l, prices, formatMoney) {
-  let pool = prices.filter((p) => (BAR_KINDS[l.category] || []).includes(p.kind));
-  if (!pool.length) pool = prices;
+  const activePrices = prices.filter((p) => p.is_available !== false
+    && !(l.category === 'attraction' && ['room', 'facility'].includes(p.kind)));
+  let pool = activePrices.filter((p) => (BAR_KINDS[l.category] || []).includes(p.kind));
+  if (!pool.length) pool = activePrices;
   const min = pool.length ? Math.min(...pool.map((p) => Number(p.price))) : null;
   const per = PER[pool.find((p) => Number(p.price) === min)?.unit] || '';
-  if (l.category === 'campsite') {
+  if (['campsite', 'attraction'].includes(l.category)) {
     if (l.entrance_fee_free || min === 0) return { label: 'Entrance fee', value: 'Free', per: '' };
     return min === null ? { label: 'Entrance fee', value: 'On request', per: '' } : { label: 'Entrance from', value: formatMoney(min), per };
   }
@@ -42,8 +44,9 @@ function barInfo(l, prices, formatMoney) {
 const today = () => ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][new Date().getDay()];
 
 export default function ListingDetail({ route, navigation }) {
-  const { id } = route.params; const { session, ensureLogin, isProvider, formatMoney } = useAuth(); const insets = useSafeAreaInsets();
-  const [l, setL] = useState(null); const [prices, setPrices] = useState([]); const [offers, setOffers] = useState([]);
+  const { id, priceId } = route.params; const { session, ensureLogin, isProvider, formatMoney } = useAuth(); const insets = useSafeAreaInsets();
+  const [l, setL] = useState(null); const [venue, setVenue] = useState(null); const [prices, setPrices] = useState([]); const [offers, setOffers] = useState([]);
+  const [pricesLoaded, setPricesLoaded] = useState(false);
   const [reviews, setReviews] = useState([]); const [contact, setContact] = useState(null);
   const [slide, setSlide] = useState(0); const [left, setLeft] = useState(null);
   const [galleryOpen, setGalleryOpen] = useState(false); const [galleryIndex, setGalleryIndex] = useState(0);
@@ -56,7 +59,17 @@ export default function ListingDetail({ route, navigation }) {
         supabase.from('listing_prices').select('*').eq('listing_id', id).order('kind'),
         supabase.from('offers').select('*').eq('listing_id', id),
         supabase.from('reviews').select('rating,comment,created_at').eq('listing_id', id).order('created_at', { ascending: false }).limit(10)]);
-      setL(a.data); setPrices(b.data || []); setOffers(c.data || []); setReviews(d.data || []);
+      if (a.error) { Alert.alert('Could not load listing', a.error.message); return; }
+      let linkedVenue = null;
+      if (a.data.parent_listing_id) {
+        const { data, error } = await supabase.from('listings')
+          .select('id,title,category,description,country,region,location_name,lat,lng,facilities,opening_hours,open_days,open_time,close_time')
+          .eq('id', a.data.parent_listing_id).maybeSingle();
+        if (error) Alert.alert('Could not load venue details', error.message);
+        else linkedVenue = data;
+      }
+      setVenue(linkedVenue);
+      setL(a.data); setPrices(b.data || []); setPricesLoaded(true); setOffers(c.data || []); setReviews(d.data || []);
       const day = ymd(new Date());
       supabase.rpc('get_availability', { p_listing: id, p_start: day, p_end: day }).then(({ data }) => setLeft(data));
       if (session) { const r = await supabase.rpc('get_listing_contact', { p_listing: id }); if (!r.error) setContact(r.data); }
@@ -72,19 +85,49 @@ export default function ListingDetail({ route, navigation }) {
     return () => subscription.remove();
   }, [galleryOpen]);
 
-  const book = () => { if (ensureLogin(navigation, 'book')) navigation.navigate('Booking', { listing: l, prices, offers }); };
+  const book = (initialPriceId) => {
+    const selected = initialPriceId ? prices.find((price) => price.id === initialPriceId) : null;
+    if (initialPriceId && !selected) return Alert.alert('Option unavailable', 'This accommodation or activity is no longer available.');
+    if (selected && l.category === 'attraction' && ['room', 'facility'].includes(selected.kind))
+      return Alert.alert('Option unavailable', 'Attractions do not offer accommodation or facilities.');
+    if (selected?.is_available === false) return Alert.alert('Option unavailable', 'This option is currently unavailable for booking.');
+    const requiredAdmission = selected && ['facility', 'activity'].includes(selected.kind)
+      ? prices.filter((price) => ['entrance', 'ticket'].includes(price.kind) && !price.is_optional && Number(price.price) > 0)
+      : [];
+    const activePrices = prices.filter((price) => price.is_available !== false
+      && !(l.category === 'attraction' && ['room', 'facility'].includes(price.kind)));
+    const bookingPrices = selected
+      ? [selected, ...requiredAdmission.filter((price) => price.id !== selected.id && price.is_available !== false)]
+      : activePrices;
+    if (ensureLogin(navigation, 'book')) navigation.navigate('Booking', { listing: l, prices: bookingPrices, offers, initialPriceId });
+  };
 
-  if (!l) return <Loader />;
+  if (!l || (priceId && !pricesLoaded)) return <Loader />;
+  const displayPrices = prices.filter((price) => !(l.category === 'attraction' && ['room', 'facility'].includes(price.kind)));
+  const selectedPrice = priceId ? displayPrices.find((price) => price.id === priceId) : null;
+  if (priceId && !selectedPrice) return <View style={{ flex: 1, justifyContent: 'center', padding: 20, backgroundColor: C.bg }}>
+    <Muted>This accommodation or activity is no longer available.</Muted>
+    <Btn kind="ghost" title="Go back" onPress={() => navigation.goBack()} />
+  </View>;
   const offer = bestOffer(offers);
-  const bar = barInfo(l, prices, formatMoney);
-  const galleryPhotos = (l.photos || []).filter(Boolean).slice(0, 6);
-  const photos = galleryPhotos.length ? galleryPhotos : [null];
-  const hasRooms = ROOM_CATS.includes(l.category);
-  const rooms = hasRooms ? prices.filter((p) => p.kind === 'room').sort((a, b) => Number(a.price) - Number(b.price)) : [];
-  const extras = prices.filter((p) => ['facility', 'activity'].includes(p.kind));
-  const plain = prices.filter((p) => !['facility', 'activity'].includes(p.kind) && !(hasRooms && p.kind === 'room'));
-  const hours = (d) => l.opening_hours?.[d] ?? (l.open_days?.includes(d) ? { open: l.open_time?.slice(0, 5), close: l.close_time?.slice(0, 5) } : { closed: true });
-  const hoursTitle = ['hotel', 'resort'].includes(l.category) ? 'Reception hours' : 'Opening hours';
+  const optionCategory = selectedPrice?.kind === 'room' ? 'Accommodation' : selectedPrice?.kind === 'activity' ? 'Activity' : 'Facility';
+  const optionTitle = selectedPrice?.label && selectedPrice.label !== selectedPrice.kind
+    ? selectedPrice.label
+    : selectedPrice?.kind === 'room' ? 'Accommodation' : optionCategory;
+  const bar = selectedPrice
+    ? { label: optionCategory, value: Number(selectedPrice.price) === 0 ? 'Free' : formatMoney(selectedPrice.price), per: PER[selectedPrice.unit] || '' }
+    : barInfo(l, displayPrices, formatMoney);
+  const displayPlace = venue || l;
+  const galleryPhotos = selectedPrice
+    ? (selectedPrice.photo_urls?.length ? selectedPrice.photo_urls : (selectedPrice.photo_url ? [selectedPrice.photo_url] : [])).filter(Boolean).slice(0, 6)
+    : (l.photos || []).filter(Boolean).slice(0, 6);
+  const photos = galleryPhotos.length ? galleryPhotos : (selectedPrice ? [] : [null]);
+  const hasRooms = !selectedPrice && l.category !== 'attraction' && (ROOM_CATS.includes(l.category) || !!l.accommodation_available || displayPrices.some((p) => p.kind === 'room'));
+  const rooms = hasRooms ? displayPrices.filter((p) => p.kind === 'room').sort((a, b) => Number(a.price) - Number(b.price)) : [];
+  const extras = displayPrices.filter((p) => ['facility', 'activity'].includes(p.kind));
+  const plain = selectedPrice ? [] : displayPrices.filter((p) => !['facility', 'activity'].includes(p.kind) && !(hasRooms && p.kind === 'room'));
+  const hours = (d) => displayPlace.opening_hours?.[d] ?? (displayPlace.open_days?.includes(d) ? { open: displayPlace.open_time?.slice(0, 5), close: displayPlace.close_time?.slice(0, 5) } : { closed: true });
+  const hoursTitle = ['hotel', 'resort'].includes(displayPlace.category) ? 'Reception hours' : 'Opening hours';
 
   const fmt = (x) => new Date(x + 'T12:00:00').toDateString();
   const goToGalleryPhoto = (index) => {
@@ -101,12 +144,14 @@ export default function ListingDetail({ route, navigation }) {
     <View style={{ flex: 1, backgroundColor: C.bg }}>
       <ScrollView contentContainerStyle={{ paddingBottom: 110 + insets.bottom }}>
         <View>
-          <ScrollView horizontal pagingEnabled showsHorizontalScrollIndicator={false} onMomentumScrollEnd={(e) => setSlide(Math.round(e.nativeEvent.contentOffset.x / W))}>
-            {photos.map((u, i) => <Img key={i} uri={u} category={l.category} style={{ width: W, height: 240 }} />)}
-          </ScrollView>
-          <SaveButton id={l.id} /><ShareButton item={l} />
+          {selectedPrice && !photos.length
+            ? <View style={{ width: W, height: 240, alignItems: 'center', justifyContent: 'center', backgroundColor: C.primarySoft }}><Muted>No photos have been added for this option.</Muted></View>
+            : <ScrollView horizontal pagingEnabled showsHorizontalScrollIndicator={false} onMomentumScrollEnd={(e) => setSlide(Math.round(e.nativeEvent.contentOffset.x / W))}>
+              {photos.map((u, i) => <Img key={i} uri={u} category={l.category} style={{ width: W, height: 240 }} />)}
+            </ScrollView>}
+          {!selectedPrice && <><SaveButton id={l.id} /><ShareButton item={l} /></>}
           <View style={{ position: 'absolute', left: 12, bottom: 28, backgroundColor: 'rgba(16,34,46,0.8)', borderRadius: 14, paddingHorizontal: 12, paddingVertical: 5 }}>
-            <Text style={{ color: '#fff', fontWeight: '700', fontSize: 12 }}>{CAT_LABEL[l.category] || l.category}</Text></View>
+            <Text style={{ color: '#fff', fontWeight: '700', fontSize: 12 }}>{selectedPrice ? `${optionCategory} · ${optionTitle}` : CAT_LABEL[l.category] || l.category}</Text></View>
           {!!galleryPhotos.length && <TouchableOpacity
             onPress={() => { setGalleryIndex(0); setGalleryOpen(true); }}
             style={{ position: 'absolute', right: 12, bottom: 24, backgroundColor: 'rgba(16,34,46,0.85)', borderRadius: 10, paddingHorizontal: 11, paddingVertical: 8 }}
@@ -116,29 +161,45 @@ export default function ListingDetail({ route, navigation }) {
           {photos.length > 1 && <View style={{ position: 'absolute', bottom: 12, left: 0, right: 0, flexDirection: 'row', justifyContent: 'center' }}>
             {photos.map((_, i) => <View key={i} style={{ width: i === slide ? 20 : 7, height: 7, borderRadius: 4, marginHorizontal: 3, backgroundColor: i === slide ? '#fff' : 'rgba(255,255,255,0.55)' }} />)}</View>}
         </View>
-        {l.video_url && <Card style={{ padding: 0, overflow: 'hidden' }}><ListingVideo uri={l.video_url} /></Card>}
-        <H>{l.title}</H>
+        {!selectedPrice && l.video_url && <Card style={{ padding: 0, overflow: 'hidden' }}><ListingVideo uri={l.video_url} /></Card>}
+        <H>{selectedPrice ? optionTitle : l.title}</H>
         <View style={{ flexDirection: 'row', alignItems: 'center', marginHorizontal: 12, marginBottom: 2 }}><Ionicons name="person-circle-outline" size={20} color={C.primary} /><Text style={{ marginLeft: 6, color: C.muted }}>Hosted by <Text style={{ fontWeight: '800', color: C.text }}>{l.providers?.business_name || 'Host'}</Text></Text></View>
-        <Muted style={{ marginHorizontal: 12 }}>{CAT_LABEL[l.category] || l.category} · {l.location_name || l.region}, {l.country} · ⭐ {Number(l.rating_avg).toFixed(1)} ({l.rating_count})</Muted>
+        <Muted style={{ marginHorizontal: 12 }}>{selectedPrice ? `${optionCategory} · ${displayPlace.title || l.title}` : CAT_LABEL[l.category] || l.category} · {displayPlace.location_name || displayPlace.region}, {displayPlace.country}{!selectedPrice ? ` · ⭐ ${Number(l.rating_avg).toFixed(1)} (${l.rating_count})` : ''}</Muted>
         {offer && <Card style={{ backgroundColor: '#FFF4E5' }}><Text style={{ fontWeight: '700' }}>🔥 {offer.title}: {offer.percent_off}% off</Text></Card>}
-        <Card><Text>{l.description}</Text></Card>
+        {(selectedPrice ? selectedPrice.description : l.description) ? <Card><Text>{selectedPrice ? selectedPrice.description : l.description}</Text></Card> : null}
+        {selectedPrice?.video_url && <Card style={{ padding: 0, overflow: 'hidden' }}><ListingVideo uri={selectedPrice.video_url} /></Card>}
+        {selectedPrice && <Card>
+          <Text style={{ fontWeight: '800' }}>Available at {l.title}</Text>
+          <Muted>{CAT_LABEL[l.category] || l.category} · {displayPlace.location_name || displayPlace.region}, {displayPlace.country}</Muted>
+        </Card>}
+        {venue && <Card>
+          <Text style={{ fontWeight: '800', marginBottom: 4 }}>Located at {venue.title}</Text>
+          <Muted>{CAT_LABEL[venue.category] || venue.category} · {venue.location_name || venue.region}, {venue.country}</Muted>
+          {!!venue.description && <Text style={{ marginTop: 6 }}>{venue.description}</Text>}
+          <Btn kind="ghost" title={`View ${CAT_LABEL[venue.category] || venue.category}`} onPress={() => navigation.navigate('ListingDetail', { id: venue.id })} />
+        </Card>}
 
         {/* rooms for hotels, resorts and Airbnbs */}
+        {!selectedPrice && l.category === 'airbnb' && l.rooms_count != null && <Card>
+          <Text style={{ fontWeight: '800' }}>Rooms in this accommodation</Text>
+          <Text style={{ color: C.primary, fontSize: 18, fontWeight: '800', marginTop: 4 }}>{l.rooms_count}</Text>
+        </Card>}
         {rooms.length > 0 && <View>
-          <H>Rooms</H>
+          <H>Accommodation types</H>
           {rooms.map((p) => (
             <Card key={p.id} style={{ flexDirection: 'row', alignItems: 'center' }}>
-              <View style={{ width: 40, height: 40, borderRadius: 20, backgroundColor: '#E3EDE8', alignItems: 'center', justifyContent: 'center' }}><Ionicons name="bed" size={20} color={C.primary} /></View>
+              {(p.photo_urls?.[0] || p.photo_url) && <Img uri={p.photo_urls?.[0] || p.photo_url} category="airbnb" style={{ width: 52, height: 52, borderRadius: 10 }} />}
               <View style={{ flex: 1, marginLeft: 10 }}>
                 <Text style={{ fontWeight: '800', fontSize: 15 }}>{p.label && p.label !== 'room' ? p.label : 'Room'}</Text>
-                <Muted>{p.audience} · {p.unit.replace('_', ' ')}</Muted>
+                <Muted>{p.max_guests || 1} guests per room · {p.is_available === false ? 'Not available' : `${p.available_units ?? 'Unlimited'} rooms available`}</Muted>
               </View>
               <Text style={{ fontWeight: '800', fontSize: 18, color: C.primary }}>{Number(p.price) === 0 ? 'Free' : formatMoney(p.price)}</Text>
+              <Btn kind="ghost" title={p.is_available === false ? 'Unavailable' : 'Details'} disabled={p.is_available === false} onPress={() => navigation.push('ListingDetail', { id: l.id, priceId: p.id })} />
             </Card>))}
         </View>}
 
-        {l.facilities?.length > 0 && <Card><Text style={{ fontWeight: '800', marginBottom: 8 }}>Amenities</Text>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>{l.facilities.map((a) => (
+        {(venue?.facilities?.length || l.facilities?.length) > 0 && <Card><Text style={{ fontWeight: '800', marginBottom: 8 }}>{venue || selectedPrice ? 'Venue amenities' : 'Amenities'}</Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>{(venue?.facilities?.length ? venue.facilities : l.facilities).map((a) => (
             <View key={a} style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: '#E3EDE8', borderRadius: 16, paddingHorizontal: 10, paddingVertical: 5, margin: 3 }}>
               <Ionicons name="checkmark-circle" size={15} color={C.primary} /><Text style={{ marginLeft: 4 }}>{a}</Text></View>))}</View></Card>}
 
@@ -164,9 +225,9 @@ export default function ListingDetail({ route, navigation }) {
 
         {plain.length > 0 && <Card><Text style={{ fontWeight: '800', marginBottom: 6 }}>Prices</Text>
           {plain.map((p) => <View key={p.id} style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 4 }}>
-            <Text style={{ flex: 1 }}>{p.label} · {p.audience} · {p.unit.replace('_', ' ')}</Text><Text style={{ fontWeight: '700' }}>{Number(p.price) === 0 ? 'Free' : formatMoney(p.price)}</Text></View>)}</Card>}
+            <Text style={{ flex: 1 }}>{p.label} · {p.audience} · {p.unit.replace('_', ' ')}{p.is_available === false ? ' · unavailable' : ''}</Text><Text style={{ fontWeight: '700' }}>{Number(p.price) === 0 ? 'Free' : formatMoney(p.price)}</Text></View>)}</Card>}
 
-        {['facility', 'activity'].map((k) => { const items = extras.filter((p) => p.kind === k); if (!items.length) return null;
+        {!selectedPrice && ['facility', 'activity'].map((k) => { const items = extras.filter((p) => p.kind === k); if (!items.length) return null;
           return (<View key={k}><H>{k === 'facility' ? 'Facilities' : 'Activities'}</H>
             {items.map((p) => (
               <Card key={p.id} style={{ padding: 0, overflow: 'hidden' }}>
@@ -179,15 +240,18 @@ export default function ListingDetail({ route, navigation }) {
                   <Text style={{ fontWeight: '800', fontSize: 16 }}>{p.label}</Text>
                   {p.description ? <Text style={{ marginVertical: 4 }}>{p.description}</Text> : null}
                   <Text style={{ color: C.primary, fontWeight: '700' }}>{priceLine(p)}{p.is_optional ? ' · optional' : ''}</Text>
+                  {p.is_available === false && <Muted>Currently unavailable</Muted>}
+                  <Btn kind="ghost" title={`View ${k === 'activity' ? 'activity' : 'facility'} details`} style={{ marginTop: 8 }} onPress={() => navigation.push('ListingDetail', { id: l.id, priceId: p.id })} />
+                  <Btn title={p.is_available === false ? 'Currently unavailable' : `Book ${p.label}`} disabled={p.is_available === false} style={{ marginTop: 8 }} onPress={() => book(p.id)} />
                 </View>
               </Card>))}</View>); })}
 
-        {l.lat && <View style={{ height: 200, marginHorizontal: 12, borderRadius: 14, overflow: 'hidden', marginTop: 8 }}>
-          <MapView style={{ flex: 1 }} initialRegion={{ latitude: l.lat, longitude: l.lng, latitudeDelta: 0.05, longitudeDelta: 0.05 }}>
-            <Marker coordinate={{ latitude: l.lat, longitude: l.lng }} title={l.title} />
+        {displayPlace.lat && <View style={{ height: 200, marginHorizontal: 12, borderRadius: 14, overflow: 'hidden', marginTop: 8 }}>
+          <MapView style={{ flex: 1 }} initialRegion={{ latitude: displayPlace.lat, longitude: displayPlace.lng, latitudeDelta: 0.05, longitudeDelta: 0.05 }}>
+            <Marker coordinate={{ latitude: displayPlace.lat, longitude: displayPlace.lng }} title={displayPlace.title} />
             {l.meeting_point_lat != null && l.meeting_point_lng != null && <Marker coordinate={{ latitude: l.meeting_point_lat, longitude: l.meeting_point_lng }} title={l.meeting_point || 'Meeting point'} pinColor="#E8890C" />}
           </MapView></View>}
-        {l.lat && <Btn kind="ghost" title="🧭 Navigate in the app" style={{ marginHorizontal: 12 }} onPress={() => navigation.navigate('TravelMap', { dest: { lat: l.lat, lng: l.lng, title: l.title } })} />}
+        {displayPlace.lat && <Btn kind="ghost" title="🧭 Navigate in the app" style={{ marginHorizontal: 12 }} onPress={() => navigation.navigate('TravelMap', { dest: { lat: displayPlace.lat, lng: displayPlace.lng, title: displayPlace.title } })} />}
 
         <Card>
           <Text style={{ fontWeight: '800' }}>Contact</Text>
@@ -199,9 +263,11 @@ export default function ListingDetail({ route, navigation }) {
             : <><Muted>🔒 Contact details unlock after you book.</Muted></>}
         </Card>
         <Btn kind="ghost" title="Ask the host about availability or pricing" style={{ marginHorizontal: 12 }} onPress={() => { if (ensureLogin(navigation, 'inquiry')) navigation.navigate('Inquiry', { listing: l }); }} />
-        <H>Reviews</H>
-        {reviews.length === 0 && <Muted style={{ marginHorizontal: 12 }}>No reviews yet.</Muted>}
-        {reviews.map((r, i) => <Card key={i}><Text>{'⭐'.repeat(r.rating)}</Text><Text>{r.comment}</Text></Card>)}
+        {!selectedPrice && <>
+          <H>Reviews</H>
+          {reviews.length === 0 && <Muted style={{ marginHorizontal: 12 }}>No reviews yet.</Muted>}
+          {reviews.map((r, i) => <Card key={i}><Text>{'⭐'.repeat(r.rating)}</Text><Text>{r.comment}</Text></Card>)}
+        </>}
       </ScrollView>
 
       {/* fixed bottom bar */}
@@ -212,8 +278,8 @@ export default function ListingDetail({ route, navigation }) {
           <Text><Text style={{ fontSize: 22, fontWeight: '800', color: C.text }}>{bar.value}</Text><Text style={{ color: C.muted }}> {bar.per}</Text></Text>
           {typeof left === 'number' && <Text style={{ color: left === 0 ? C.danger : C.ok, fontSize: 12, fontWeight: '700' }}>{left === 0 ? 'Fully booked today' : `${left} left today`}</Text>}
         </View>
-        <TouchableOpacity onPress={book} style={{ backgroundColor: C.primary, borderRadius: 26, paddingVertical: 14, paddingHorizontal: 34 }}>
-          <Text style={{ color: '#fff', fontWeight: '800', fontSize: 16 }}>{tr('book')}</Text>
+        <TouchableOpacity onPress={() => book(selectedPrice?.id)} style={{ backgroundColor: C.primary, borderRadius: 26, paddingVertical: 14, paddingHorizontal: 34 }}>
+          <Text style={{ color: '#fff', fontWeight: '800', fontSize: 16 }}>{selectedPrice ? 'Book now' : tr('book')}</Text>
         </TouchableOpacity>
       </View>
       {galleryOpen && <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 90 + insets.bottom, zIndex: 30, elevation: 30, backgroundColor: '#101820' }}>

@@ -29,7 +29,7 @@ export const fromMin = (m) => { const x = ((m % 1440) + 1440) % 1440; return `${
 // Schedule rules (the database enforces the same): open days/hours, end dates, tour start day, one-time date. Returns a message or null.
 export function scheduleProblem(l, date, time) {
   const at = new Date(`${date}T${time || '12:00'}:00`);
-  if (time && at.getTime() < Date.now() + 3600000) return 'Choose a time at least 1 hour from now.';
+  if (time && at.getTime() < Date.now()) return 'Choose a time that has not passed.';
   if (!time && date < ymd(new Date())) return 'Choose a date that is not in the past.';
   const type = l.schedule_type;
   if (type === 'range' && l.starts_on && l.ends_on && (date < l.starts_on || date > l.ends_on)) return `${l.title} is available from ${l.starts_on} to ${l.ends_on}.`;
@@ -39,6 +39,6 @@ export function scheduleProblem(l, date, time) {
   const key = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][new Date(`${date}T12:00:00`).getDay()];
   const h = l.opening_hours?.[key];
   if (h?.closed) return `${l.title} is closed on that day.`;
-  if (h?.open && time && !['hotel', 'airbnb'].includes(l.category) && (toMin(time) < toMin(h.open) || toMin(time) > toMin(h.close))) return `${l.title} is open ${h.open} – ${h.close} on that day.`;
+  if (h?.open && h?.close && time && (toMin(time) < toMin(h.open) || toMin(time) > toMin(h.close))) return `${l.title} is open ${h.open} – ${h.close} on that day.`;
   return null;
 }

@@ -12,12 +12,13 @@ import RoutePreview from '../components/RoutePreview';
 import { getPosition, reverseInfo, getDistanceKm } from '../lib/geo';
 import { pickLocation } from '../lib/pickBus';
 import { computeTotal, bestOffer, ymd, scheduleProblem, transferPrice } from '../lib/pricing';
-import { mainBlocks } from '../lib/schedule';
+import { mainBlocks, STAY } from '../lib/schedule';
 import { tr } from '../i18n';
 import { isValidContactPhone } from '../lib/phone';
 import { C } from '../lib/theme';
 
 const CATEGORY_ICON = { hotel: 'bed', campsite: 'bonfire', attraction: 'camera', airbnb: 'home', event: 'ticket', transfer: 'car', guide: 'compass' };
+const CATEGORY_LABEL = { airbnb: 'Airbnb · Accommodation' };
 const cap = (t) => (t ? String(t).charAt(0).toUpperCase() + String(t).slice(1) : '');
 
 // Bookings that start within 12 hours are marked urgent automatically.
@@ -72,17 +73,29 @@ const Pill = ({ icon, text, bg, fg }) => (
 
 // Step 1: items, date, time, guests, nights, and pickup / drop-off / return. Nothing is saved yet.
 export default function BookingScreen({ route, navigation }) {
-  const { listing, prices, offers, pickup: pre } = route.params; const { profile, formatMoney } = useAuth();
-  const [sel, setSel] = useState({}); const [guests, setGuests] = useState(1);
+  const { listing, prices, offers, pickup: pre, initialPriceId } = route.params; const { profile, formatMoney } = useAuth();
+  const initialPrice = prices.find((price) => price.id === initialPriceId);
+  const [sel, setSel] = useState(() => {
+    if (!initialPriceId) return {};
+    const initial = { [initialPriceId]: 1 };
+    const selected = initialPrice;
+    if (selected && ['facility', 'activity'].includes(selected.kind)) {
+      prices.filter((price) => ['entrance', 'ticket'].includes(price.kind) && !price.is_optional && Number(price.price) > 0)
+        .forEach((price) => { initial[price.id] = 1; });
+    }
+    return initial;
+  }); const [guests, setGuests] = useState(1);
   const [days, setDays] = useState(() => (listing.schedule_type === 'tour' && listing.starts_on && listing.ends_on ? Math.max(1, Math.round((new Date(listing.ends_on) - new Date(listing.starts_on)) / 86400000) + 1) : 1));
   const fixedStart = (listing.category === 'event' || listing.schedule_type === 'one_time') ? (listing.event_date ? new Date(listing.event_date) : null) : (listing.schedule_type === 'tour' && listing.starts_on ? new Date(listing.starts_on + 'T12:00:00') : null);
   const isEvent = !!fixedStart; const isTour = listing.schedule_type === 'tour'; const isRange = listing.schedule_type === 'range' && !!listing.starts_on;
+  const stayBooking = initialPrice ? initialPrice.kind === 'room' : STAY.includes(listing.category) || (listing.category !== 'attraction' && !!listing.accommodation_available);
   const rangeStart = isRange ? new Date(listing.starts_on + 'T00:00:00') : null;
-  const [start, setStart] = useState(fixedStart || (rangeStart && rangeStart > new Date() ? rangeStart : new Date()));
-  const [time, setTime] = useState(fixedStart && !isTour ? `${String(fixedStart.getHours()).padStart(2, '0')}:${String(fixedStart.getMinutes()).padStart(2, '0')}` : isTour && listing.open_time ? listing.open_time.slice(0, 5) : '10:00');
+  const [start, setStart] = useState(fixedStart);
+  const [time, setTime] = useState(fixedStart && !isTour ? `${String(fixedStart.getHours()).padStart(2, '0')}:${String(fixedStart.getMinutes()).padStart(2, '0')}` : '');
   const [urgent, setUrgent] = useState(false); const [note, setNote] = useState(''); const [useBalance, setUseBalance] = useState(false);
   const [contactPhone, setContactPhone] = useState('');
   const [left, setLeft] = useState(undefined);
+  const [roomAvailability, setRoomAvailability] = useState({});
 
   // Pickup / drop-off / return belong to the main booking only; the section stays closed unless preselected.
   const needsMeeting = true;
@@ -90,26 +103,58 @@ export default function BookingScreen({ route, navigation }) {
   const [tripType, setTripType] = useState('oneway');
   const [pickupLoc, setPickupLoc] = useState(pre?.loc || null); const [pickupTime, setPickupTime] = useState(pre?.time || null);
   const [sameDrop, setSameDrop] = useState(true); const [dropLoc, setDropLoc] = useState(null);
-  const [returnDate, setReturnDate] = useState(null); const [returnTime, setReturnTime] = useState('17:00');
+  const [returnDate, setReturnDate] = useState(null); const [returnTime, setReturnTime] = useState('');
   const [vehicles, setVehicles] = useState([]); const [vid, setVid] = useState(null);
   const [km, setKm] = useState(null); const [kmDrop, setKmDrop] = useState(null);
   const [meetingMode, setMeetingMode] = useState('meet');
 
   const offer = bestOffer(offers, start);
   const calc = useMemo(() => computeTotal(sel, prices, days, offer), [sel, days, start]);
-  const bump = (id, d) => setSel((x) => ({ ...x, [id]: Math.max(0, (x[id] || 0) + d) }));
+  const bump = (id, d) => {
+    const price = prices.find((item) => item.id === id);
+    setSel((current) => {
+      const next = { ...current };
+      if (price?.kind === 'room') {
+        prices.filter((item) => item.kind === 'room' && item.id !== id).forEach((item) => { next[item.id] = 0; });
+        const available = roomAvailability[id] == null ? Number(price.available_units) || 99 : roomAvailability[id];
+        next[id] = Math.max(0, Math.min(available, (next[id] || 0) + d));
+      } else next[id] = Math.max(0, (next[id] || 0) + d);
+      return next;
+    });
+  };
   const bal = Number(profile?.balance || 0);
-  const endDate = () => { const e = new Date(start); e.setDate(e.getDate() + days - 1); return e; };
-  const maxGuests = typeof left === 'number' ? Math.max(left, 1) : 99;
+  const endDate = () => { if (!start) return null; const e = new Date(start); e.setDate(e.getDate() + days - 1); return e; };
+  const selectedRooms = prices.filter((price) => price.kind === 'room' && (sel[price.id] || 0) > 0);
+  const roomCapacity = selectedRooms.reduce((sum, price) => sum + (sel[price.id] || 0) * (Number(price.max_guests) || 1), 0);
+  const maxGuests = Math.max(1, Math.min(typeof left === 'number' ? left : 99, roomCapacity || 99));
   const isReturn = transfer && tripType === 'return';
-  const retDate = returnDate && returnDate >= start ? returnDate : endDate();
-  const startDay = ymd(start); const endDay = ymd(endDate());
-  const autoUrgent = startsSoon(startDay, time);   // starts within 12 hours
+  const retDate = returnDate && start && returnDate >= start ? returnDate : null;
+  const startDay = start ? ymd(start) : ''; const endDay = endDate() ? ymd(endDate()) : '';
+  const autoUrgent = !!(startDay && time && startsSoon(startDay, time));   // starts within 12 hours
   const isUrgent = urgent || autoUrgent;
 
   useEffect(() => { if (!contactPhone && profile?.phone) setContactPhone(profile.phone); }, [profile?.phone]);
   useEffect(() => { supabase.from('vehicles').select('*').eq('active', true).order('max_passengers').then(({ data }) => setVehicles(data || [])); }, []);
-  useEffect(() => { supabase.rpc('get_availability', { p_listing: listing.id, p_start: ymd(start), p_end: ymd(endDate()) }).then(({ data }) => setLeft(data)); }, [start, days]);
+  useEffect(() => {
+    if (!start) { setLeft(undefined); return; }
+    supabase.rpc('get_availability', { p_listing: listing.id, p_start: ymd(start), p_end: ymd(endDate()) }).then(({ data }) => setLeft(data));
+  }, [start, days]);
+  useEffect(() => {
+    if (start && endDate() < start) setDays(1);
+  }, [start]);
+  useEffect(() => {
+    if (!start) { setRoomAvailability({}); return; }
+    let active = true;
+    Promise.all(prices.filter((price) => price.kind === 'room').map(async (price) => {
+      const { data, error } = await supabase.rpc('get_price_availability', {
+        p_price: price.id, p_start: ymd(start), p_end: ymd(endDate()),
+      });
+      if (error) throw error;
+      return [price.id, data];
+    })).then((entries) => { if (active) setRoomAvailability(Object.fromEntries(entries)); })
+      .catch((error) => { if (active) Alert.alert('Could not check room availability', error.message); });
+    return () => { active = false; };
+  }, [start, days, prices]);
   useEffect(() => { if (guests > maxGuests) setGuests(maxGuests); }, [maxGuests]);
   useEffect(() => {
     if (!(isReturn && !sameDrop && dropLoc)) { setKmDrop(null); return; }
@@ -126,12 +171,23 @@ export default function BookingScreen({ route, navigation }) {
 
   /* ---------- checks ---------- */
   const problems = [];
-  const mp = scheduleProblem(listing, startDay, time); if (mp) problems.push(mp);
+  if (!start) problems.push('Choose your visit date.');
+  if (!time) problems.push('Choose your visit time.');
+  if (start && time) { const mp = scheduleProblem(listing, startDay, time); if (mp) problems.push(mp); }
+  if (stayBooking && !selectedRooms.length) problems.push('Choose an accommodation type and the number of rooms.');
+  if (stayBooking && guests > roomCapacity) problems.push(`Your selected room${selectedRooms.length === 1 ? '' : 's'} can host up to ${roomCapacity} guests.`);
+  selectedRooms.forEach((price) => {
+    const available = roomAvailability[price.id];
+    if (typeof available === 'number' && sel[price.id] > available)
+      problems.push(`${price.label} has only ${available} room${available === 1 ? '' : 's'} available for these dates.`);
+  });
   if (transfer) {
     if (!pickupLoc) problems.push('Choose your pickup place.');
     if (!pickupTime) problems.push('Choose your pickup time.');
     else if (listing.pickup_times?.length && !listing.pickup_times.includes(pickupTime)) problems.push('Choose one of the host pickup times.');
     if (isReturn && !sameDrop && !dropLoc) problems.push('Choose your drop-off place.');
+    if (isReturn && !returnDate) problems.push('Choose your return date.');
+    if (isReturn && !returnTime) problems.push('Choose your return time.');
     if (needVehicle && !v) problems.push('Choose a vehicle that fits your group.');
     if (v && pickupLoc && km == null) problems.push('Calculating the pickup distance, please wait.');
     if (pickupTime && new Date(`${startDay}T${pickupTime}:00`).getTime() < Date.now() + 3600000) problems.push('Pickup must be at least 1 hour from now.');
@@ -142,17 +198,26 @@ export default function BookingScreen({ route, navigation }) {
     if (meetingMode === 'pickup' && !pickupTime) problems.push('Choose your activity pickup time.');
     if (meetingMode === 'meet' && (!listing.meeting_point || listing.meeting_point_lat == null)) problems.push('This activity has no host meeting point.');
   }
-  const tdraft = transfer && pickupTime ? { pickupTime, returnDate: isReturn ? ymd(retDate) : null, returnTime: isReturn ? returnTime : null } : null;
-  const mb = mainBlocks(listing, startDay, endDay, time, tdraft);
+  const tdraft = transfer && pickupTime ? { pickupTime, returnDate: isReturn && retDate ? ymd(retDate) : null, returnTime: isReturn && retDate ? returnTime : null } : null;
+  const mb = start && time ? mainBlocks(listing, startDay, endDay, time, tdraft) : { blocks: [], problems: [] };
   mb.problems.forEach((m) => problems.push(m));
   const problem = problems[0];
 
-  const next = () => {
+  const next = async () => {
     if (problem) return Alert.alert('Please check', problems.join('\n'));
-    if (!isValidContactPhone(contactPhone)) return Alert.alert('Phone number', 'Enter a valid phone number to continue.');
+    for (const price of selectedRooms) {
+      const { data: available, error } = await supabase.rpc('get_price_availability', {
+        p_price: price.id, p_start: startDay, p_end: endDay,
+      });
+      if (error) return Alert.alert('Could not check room availability', error.message);
+      if (typeof available === 'number' && available < sel[price.id])
+        return Alert.alert('Room availability', `${price.label} has only ${available} rooms available for these dates.`);
+    }
+    const phoneForBooking = profile?.phone || contactPhone;
+    if (!profile?.phone && !isValidContactPhone(contactPhone)) return Alert.alert('Phone number', 'Enter a valid phone number to continue.');
     if (!calc.items.length && !listing.entrance_fee_free) return Alert.alert('Select at least one item (activities can be skipped, but pick entrance / room / ticket)');
     navigation.navigate('AddOns', { listing, draft: {
-      guests, start: startDay, end: endDay, days, time, urgent: urgent || startsSoon(startDay, time), note, contactPhone,
+      guests, start: startDay, end: endDay, days, time, urgent: urgent || startsSoon(startDay, time), note, contactPhone: phoneForBooking,
       meetingMode: ['guide', 'activity'].includes(listing.category) ? meetingMode : null,
       meetingPoint: ['guide', 'activity'].includes(listing.category) ? listing.meeting_point : null,
       meetingLat: ['guide', 'activity'].includes(listing.category) ? listing.meeting_point_lat : null,
@@ -203,8 +268,10 @@ export default function BookingScreen({ route, navigation }) {
           <View style={s.heroRow}>
             <View style={s.heroIcon}><Ionicons name={CATEGORY_ICON[listing.category] || 'location'} size={26} color="#fff" /></View>
             <View style={{ flex: 1 }}>
-              <Text style={s.heroTitle} numberOfLines={2}>{listing.title}</Text>
-              <Text style={s.heroSub}>{listing.category ? `${cap(listing.category)} · ` : ''}Choose your items, date and pickup</Text>
+              <Text style={s.heroTitle} numberOfLines={2}>{initialPrice?.label || listing.title}</Text>
+              <Text style={s.heroSub}>{initialPrice
+                ? `${initialPrice.kind === 'room' ? 'Accommodation type' : initialPrice.kind === 'activity' ? 'Activity' : initialPrice.kind} · ${listing.title} · Choose your date`
+                : `${listing.category ? `${CATEGORY_LABEL[listing.category] || cap(listing.category)} · ` : ''}Choose your items, date and pickup`}</Text>
             </View>
           </View>
         </View>
@@ -221,14 +288,19 @@ export default function BookingScreen({ route, navigation }) {
           )}
 
           {/* ---------- Items ---------- */}
-          <Section icon="pricetags-outline" title="Select items" hint={picked ? `${picked} selected` : 'Pick what you want to book'}>
-            {prices.map((p, i) => {
+          <Section icon="pricetags-outline" title={initialPrice ? (initialPrice.kind === 'room' ? 'Accommodation type' : initialPrice.kind === 'activity' ? 'Activity' : 'Booking item') : 'Select items'} hint={initialPrice ? 'This booking is for the selected option and any required admission fee.' : picked ? `${picked} selected` : 'Pick what you want to book'}>
+            {prices.filter((price) => price.is_available !== false).map((p, i) => {
               const q = sel[p.id] || 0;
+              const maxQuantity = p.kind === 'room'
+                ? (roomAvailability[p.id] == null ? Number(p.available_units) || 99 : roomAvailability[p.id])
+                : 99;
               return (
                 <View key={p.id} style={[s.item, i > 0 && s.itemDivider]}>
                   <View style={{ flex: 1, paddingRight: 8 }}>
                     <Text style={s.itemTitle}>{p.label}</Text>
-                    <Text style={s.itemMeta}>{p.audience} · {p.unit.replace('_', ' ')}{p.is_optional ? ' · optional' : ''}</Text>
+                    <Text style={s.itemMeta}>{p.kind === 'room'
+                      ? `${p.max_guests || 1} guests per room · ${typeof roomAvailability[p.id] === 'number' ? `${roomAvailability[p.id]} rooms left` : roomAvailability[p.id] === null ? 'unlimited rooms' : 'checking rooms'}`
+                      : `${p.audience} · ${p.unit.replace('_', ' ')}${p.is_optional ? ' · optional' : ''}`}</Text>
                     <Text style={s.itemPrice}>{Number(p.price) === 0 ? 'Free' : formatMoney(p.price)}</Text>
                   </View>
                   <View style={s.qty}>
@@ -236,7 +308,7 @@ export default function BookingScreen({ route, navigation }) {
                       <Ionicons name="remove" size={18} color={C.primary} />
                     </TouchableOpacity>
                     <Text style={s.qtyNum}>{q}</Text>
-                    <TouchableOpacity onPress={() => bump(p.id, 1)} style={[s.qtyBtn, s.qtyBtnOn]} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                    <TouchableOpacity disabled={q >= maxQuantity || maxQuantity === 0} onPress={() => bump(p.id, 1)} style={[s.qtyBtn, s.qtyBtnOn, (q >= maxQuantity || maxQuantity === 0) && { opacity: 0.4 }]} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
                       <Ionicons name="add" size={18} color="#fff" />
                     </TouchableOpacity>
                   </View>
@@ -257,13 +329,27 @@ export default function BookingScreen({ route, navigation }) {
                   : <TimeField value={time} onChange={setTime} />}
               </View>
             </Row>
-            <Stepper label={isTour ? 'Trip length (days)' : 'Number of nights / days'} value={days} onChange={setDays} min={isTour ? days : 1} max={isTour ? days : 30} />
+            {stayBooking && <>
+              <Row label="Final booked night">
+                <DateField
+                  value={endDate()}
+                  minimumDate={start || new Date()}
+                  onChange={(date) => {
+                    if (!start) return;
+                    const startAtNoon = new Date(`${ymd(start)}T12:00:00`);
+                    const endAtNoon = new Date(`${ymd(date)}T12:00:00`);
+                    setDays(Math.max(1, Math.round((endAtNoon.getTime() - startAtNoon.getTime()) / 86400000) + 1));
+                  }}
+                />
+              </Row>
+              <Stepper label={selectedRooms.length ? `Nights for ${selectedRooms[0].label}` : 'Nights'} value={days} onChange={setDays} min={1} max={30} />
+            </>}
             <Stepper label={tr('guests')} value={guests} onChange={setGuests} min={1} max={maxGuests} />
           </Section>
 
           {/* ---------- Contact ---------- */}
           <Section icon="person-circle-outline" title="Contact details" hint="The host uses this to reach you about your booking">
-            <Row label="Contact phone number"><PhoneField country={profile?.country || ''} value={contactPhone} onChange={setContactPhone} /></Row>
+            {!profile?.phone && <Row label="Contact phone number"><PhoneField country={profile?.country || ''} value={contactPhone} onChange={setContactPhone} /></Row>}
             <Row label="Note to host"><Input multiline value={note} onChangeText={setNote} /></Row>
             <View style={s.switchRow}>
               <Ionicons name="flash-outline" size={20} color={isUrgent ? C.danger : C.primary} style={{ marginRight: 10 }} />
@@ -324,7 +410,7 @@ export default function BookingScreen({ route, navigation }) {
                   {!sameDrop && <Row label="Drop-off place"><LocBtns set={setDropLoc} title="Choose your drop-off location" loc={dropLoc} /></Row>}
                   <Row label="Return date and time">
                     <View style={{ flexDirection: 'row' }}>
-                      <DateField style={{ flex: 1, marginRight: 8 }} value={retDate} minimumDate={start} onChange={setReturnDate} />
+                      <DateField style={{ flex: 1, marginRight: 8 }} value={retDate} minimumDate={start || new Date()} onChange={setReturnDate} />
                       <TimeField value={returnTime} onChange={setReturnTime} />
                     </View>
                   </Row>

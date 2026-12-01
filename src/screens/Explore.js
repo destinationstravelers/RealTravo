@@ -15,15 +15,54 @@ import { tr } from '../i18n';
 import { C } from '../lib/theme';
 
 const RECENT = 'recent_searches';
+const PER_ROW = 5;
 
-const ServiceIcon = ({ icon, title, color, onPress }) => (
-  <TouchableOpacity onPress={onPress} activeOpacity={0.85} style={{ width: '25%', alignItems: 'center', paddingVertical: 8 }}>
-    <View style={{ width: 54, height: 54, borderRadius: 16, backgroundColor: color, alignItems: 'center', justifyContent: 'center', shadowColor: '#10222E', shadowOpacity: 0.16, shadowRadius: 5, shadowOffset: { width: 0, height: 3 }, elevation: 3 }}>
-      <Ionicons name={icon} size={25} color="#fff" />
+// Round category button: 5 fit per row (each takes an equal share of the width)
+const CategoryItem = ({ c, active, onPress }) => {
+  const col = c.color;
+  return (
+    <TouchableOpacity onPress={onPress} activeOpacity={0.8} style={{ flex: 1, alignItems: 'center', paddingVertical: 6 }}>
+      <View style={{
+        width: 52, height: 52, borderRadius: 26,
+        backgroundColor: active ? col : col + '1F',
+        alignItems: 'center', justifyContent: 'center',
+        borderWidth: active ? 0 : 1, borderColor: col + '55',
+        shadowColor: active ? col : 'transparent', shadowOpacity: active ? 0.35 : 0, shadowRadius: 6, shadowOffset: { width: 0, height: 3 }, elevation: active ? 4 : 0,
+      }}>
+        <Ionicons name={c.icon} size={24} color={active ? '#fff' : col} />
+      </View>
+      <Text numberOfLines={1} style={{ marginTop: 5, fontSize: 11, fontWeight: '800', color: active ? col : C.text, textAlign: 'center' }}>{tr(c.key)}</Text>
+    </TouchableOpacity>
+  );
+};
+
+// Wide service card: two of these fill the full row
+const ServiceCard = ({ icon, title, subtitle, color, onPress }) => (
+  <TouchableOpacity onPress={onPress} activeOpacity={0.88} style={{
+    flex: 1, flexDirection: 'row', alignItems: 'center', backgroundColor: color, borderRadius: 18,
+    paddingVertical: 14, paddingHorizontal: 14,
+    shadowColor: color, shadowOpacity: 0.3, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 4,
+  }}>
+    <View style={{ width: 40, height: 40, borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.22)', alignItems: 'center', justifyContent: 'center' }}>
+      <Ionicons name={icon} size={22} color="#fff" />
     </View>
-    <Text numberOfLines={1} style={{ marginTop: 4, fontSize: 11, fontWeight: '800', color, textAlign: 'center' }}>{title}</Text>
+    <View style={{ flex: 1, marginLeft: 10 }}>
+      <Text numberOfLines={1} style={{ color: '#fff', fontWeight: '800', fontSize: 14 }}>{title}</Text>
+      {subtitle ? <Text numberOfLines={1} style={{ color: 'rgba(255,255,255,0.85)', fontSize: 11, marginTop: 1 }}>{subtitle}</Text> : null}
+    </View>
+    <Ionicons name="chevron-forward" size={18} color="rgba(255,255,255,0.9)" />
   </TouchableOpacity>
 );
+
+// split CATS into rows of PER_ROW (last row padded so items stay aligned)
+const catRows = (() => {
+  const rows = [];
+  for (let i = 0; i < CATS.length; i += PER_ROW) {
+    const chunk = CATS.slice(i, i + PER_ROW);
+    rows.push({ chunk, pad: PER_ROW - chunk.length });
+  }
+  return rows;
+})();
 
 export default function Explore({ navigation, route, onInitialLoadComplete }) {
   const { ensureLogin, profile } = useAuth();
@@ -117,7 +156,11 @@ export default function Explore({ navigation, route, onInitialLoadComplete }) {
     setListError('');
     let query = supabase.from('listing_cards').select('*').order('is_prioritized', { ascending: false }).order('rating_avg', { ascending: false })
       .range(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE);
-    if (cat) query = query.eq('category', cat);
+    if (cat === 'accommodation') query = query.or('category.eq.airbnb,accommodation_available.eq.true').neq('category', 'attraction');
+    else if (cat === 'activity') query = query.in('category', ['activity', 'attraction']);
+    else if (cat === 'hotel') query = query.eq('category', 'hotel');
+    else if (cat === 'campsite') query = query.in('category', ['campsite', 'resort']);
+    else if (cat) query = query.eq('category', cat);
     if (q.trim()) { const t = q.trim().replace(/[,()%]/g, ' '); query = query.or(`title.ilike.%${t}%,region.ilike.%${t}%,country.ilike.%${t}%,location_name.ilike.%${t}%`); }
     try {
       const { data, error } = await query;
@@ -186,16 +229,27 @@ export default function Explore({ navigation, route, onInitialLoadComplete }) {
   const suffix = where ? ` ${where}` : '';
   const rails = () => {
     if (q) return null;
+    if (cat === 'accommodation') return null;
     if (top === null) return railSkeleton('Top rated', 'star');
     if (cat) {
-      const d = top.filter((x) => x.category === cat).slice(0, 10);
+      const d = top.filter((x) => cat === 'activity'
+        ? ['activity', 'attraction'].includes(x.category)
+        : cat === 'hotel' ? x.category === 'hotel'
+        : cat === 'campsite' ? ['campsite', 'resort'].includes(x.category)
+          : cat === 'accommodation' ? x.category === 'airbnb' || x.accommodation_available
+            : x.category === cat).slice(0, 10);
       const title = `Top rated ${tr(cat)}${suffix}`;
       return d.length ? rail(title, catIcon(cat), d, catColor(cat)) : railSkeleton(title, catIcon(cat), catColor(cat));
     }
     return (<>
       {top.length > 0 ? rail(`Top rated${suffix}`, 'star', top.slice(0, 10)) : railSkeleton(`Top rated${suffix}`, 'star')}
       {CATS.map((c) => {
-        const d = top.filter((x) => x.category === c.key).slice(0, 10);
+        const d = top.filter((x) => c.key === 'activity'
+          ? ['activity', 'attraction'].includes(x.category)
+          : c.key === 'hotel' ? x.category === 'hotel'
+          : c.key === 'campsite' ? ['campsite', 'resort'].includes(x.category)
+            : c.key === 'accommodation' ? x.category === 'airbnb' || x.accommodation_available
+              : x.category === c.key).slice(0, 10);
         const title = `${tr(c.key)} · top rated${suffix}`;
         return d.length ? rail(title, c.icon, d, c.color) : railSkeleton(title, c.icon, c.color);
       })}
@@ -209,31 +263,26 @@ export default function Explore({ navigation, route, onInitialLoadComplete }) {
         <Ionicons name="search" size={20} color={C.muted} /><Text numberOfLines={1} style={{ flex: 1, marginLeft: 8, color: q ? C.text : C.muted }}>{q || `${tr('search')} — place, region, country`}</Text>
         {q ? <TouchableOpacity onPress={() => { setText(''); setQ(''); }}><Ionicons name="close-circle" size={20} color={C.muted} /></TouchableOpacity> : null}
       </TouchableOpacity>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 8, paddingTop: 10 }}>
-        {CATS.slice(0, 4).map((c) => {
-          const on = cat === c.key; const col = c.color;
-          return (
-            <TouchableOpacity key={c.key} onPress={() => setCat(c.key)} style={{ width: '25%', alignItems: 'center', paddingVertical: 8 }}>
-              <View style={{ width: 54, height: 54, borderRadius: 27, backgroundColor: on ? col : col + '22', alignItems: 'center', justifyContent: 'center', borderWidth: on ? 0 : 1, borderColor: col + '55' }}>
-                <Ionicons name={c.icon} size={26} color={on ? '#fff' : col} />
-              </View>
-              <Text numberOfLines={1} style={{ marginTop: 4, fontSize: 12, fontWeight: '800', color: col }}>{tr(c.key)}</Text>
-            </TouchableOpacity>);
-        })}
-        <ServiceIcon icon="car-outline" title={tr('transfer')} color="#0B4F6C" onPress={() => go('AirportTransfer')} />
-        {CATS.slice(4).map((c) => {
-          const on = cat === c.key; const col = c.color;
-          return (
-            <TouchableOpacity key={c.key} onPress={() => setCat(c.key)} style={{ width: '25%', alignItems: 'center', paddingVertical: 8 }}>
-              <View style={{ width: 54, height: 54, borderRadius: 27, backgroundColor: on ? col : col + '22', alignItems: 'center', justifyContent: 'center', borderWidth: on ? 0 : 1, borderColor: col + '55' }}>
-                <Ionicons name={c.icon} size={26} color={on ? '#fff' : col} />
-              </View>
-              <Text numberOfLines={1} style={{ marginTop: 4, fontSize: 12, fontWeight: '800', color: col }}>{tr(c.key)}</Text>
-            </TouchableOpacity>);
-        })}
-        <View style={{ width: '25%' }} />
-        <ServiceIcon icon="map-outline" title={tr('custom')} color="#E8890C" onPress={() => go('CustomTrip')} />
+
+      {/* categories: 5 per row */}
+      <View style={{ paddingHorizontal: 8, paddingTop: 12 }}>
+        {catRows.map((r, ri) => (
+          <View key={ri} style={{ flexDirection: 'row' }}>
+            {r.chunk.map((c) => (
+              <CategoryItem key={c.key} c={c} active={cat === c.key} onPress={() => setCat(cat === c.key ? null : c.key)} />
+            ))}
+            {Array.from({ length: r.pad }).map((_, i) => <View key={`pad${i}`} style={{ flex: 1 }} />)}
+          </View>
+        ))}
       </View>
+
+      {/* services: two wide cards filling the full row */}
+      <View style={{ flexDirection: 'row', paddingHorizontal: 12, marginTop: 12, marginBottom: 4 }}>
+        <ServiceCard icon="car-outline" title={tr('transfer')} subtitle="Airport pickup" color="#0B4F6C" onPress={() => go('AirportTransfer')} />
+        <View style={{ width: 10 }} />
+        <ServiceCard icon="map-outline" title={tr('custom')} subtitle="Plan your trip" color="#E8890C" onPress={() => go('CustomTrip')} />
+      </View>
+
       {rails()}
       <Text style={{ fontSize: 18, fontWeight: '800', margin: 12, marginBottom: 0, color: C.text }}>{q ? `Results for “${q}”` : cat ? tr(cat) : 'All places'}</Text>
     </View>

@@ -79,7 +79,8 @@
         {
           "enableGooglePay": true
         }
-      ]
+      ],
+      "expo-sharing"
     ],
     "extra": {
       "supabaseUrl": "https://whtyrqbmbgyospyrlznx.supabase.co",

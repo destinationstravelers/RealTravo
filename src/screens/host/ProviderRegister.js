@@ -15,14 +15,16 @@ import PhoneField from '../../components/PhoneField';
 // "key" is the providers.category value saved in the database.
 // multi:  true  -> the host can register several provider profiles of this type
 //         false -> one registration only
-// events: true  -> the host can also host events. Airbnb hosts cannot host events or activities.
+// events: true -> the host may publish events at an approved main venue.
 const TYPES = [
   { key: 'hotel', label: 'Hotel / restaurant', docs: 'full', multi: false, events: true,
-    help: 'You can list multiple hotels or resorts and host events. TRA and a business registration document are required.' },
-  { key: 'activity', label: 'Trips, events, tours & activities', docs: 'reg', multi: false, events: true,
-    help: 'Verified once as a company or business. You can then list many trips, events, guided tours and activities. A business registration number and document are required.' },
+    help: 'You can list one hotel or resort. Once it is approved, you can add accommodation and multiple events at that venue. TRA and a business registration document are required.' },
+  { key: 'activity', label: 'Trips, tours & activities', docs: 'reg', multi: false, events: false,
+    help: 'Verified once as a company or business. You can list many trips, guided tours and activities. Events must be attached to an approved hotel, campsite, or attraction. A business registration number and document are required.' },
   { key: 'campsite', label: 'Campsite', docs: 'full', multi: false, events: true,
-    help: 'You can list multiple campsites and host events. TRA and a business registration document are required.' },
+    help: 'You can list one campsite. Once it is approved, you can add accommodation and multiple events at that venue. TRA and a business registration document are required.' },
+  { key: 'attraction', label: 'Attraction', docs: 'full', multi: false, events: true,
+    help: 'You can list one attraction. Once it is approved, you can add accommodation and multiple events at that venue. TRA and a business registration document are required.' },
   { key: 'airbnb', label: 'Airbnb', docs: 'none', multi: true, events: false,
     help: 'List as many Airbnb stays as you like, each with its own details. No business documents are needed beyond your verified ID. Airbnb hosts cannot host events or activities.' },
 ];

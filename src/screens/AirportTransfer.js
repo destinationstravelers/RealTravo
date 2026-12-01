@@ -85,7 +85,7 @@ export default function AirportTransfer({ navigation }) {
         contact_phone: phoneForBooking,
         pickup_lat: from.lat, pickup_lng: from.lng, dropoff_lat: to.lat, dropoff_lng: to.lng, adults, children }).select().single();
       if (error) throw error;
-      choosePayment(navigation, { purpose: 'transfer', transferId: data.id });
+      choosePayment(navigation, { purpose: 'transfer', transferId: data.id, expectedTotal: price });
     } catch (e) { Alert.alert('Error', e.message); } finally { setBusy(false); }
   };
 

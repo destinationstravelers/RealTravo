@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useRef } from 'react';
+import React, { useState, useCallback, useRef, useEffect } from 'react';
 import { View, Text, ScrollView, Alert, TouchableOpacity, StyleSheet } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFocusEffect } from '@react-navigation/native';
@@ -31,14 +31,15 @@ const STATUS_STYLE = {
 };
 const statusStyle = (st) => STATUS_STYLE[st] || { label: String(st || '-'), color: '#4A5A52', bg: '#EEF2EF' };
 
-const ticketHtml = (b, items, qr, formatMoney) => `<html><body style="font-family:Arial;padding:24px">
+const ticketHtml = (b, items, related, tripTotal, qr, formatMoney) => `<html><body style="font-family:Arial;padding:24px">
 <h1 style="color:#1B4432">Booking confirmation</h1><h2>${esc(b.listings?.title)}</h2>
 <p><b>Reference:</b> ${esc(b.id)}</p><p><b>Dates:</b> ${esc(b.start_date)} to ${esc(b.end_date)}</p>
 <p><b>Guests:</b> ${b.adults ?? b.guests} adults${b.children ? `, ${b.children} children` : ''}</p><p><b>Status:</b> ${esc(b.status)} · <b>Payment:</b> ${esc(b.payment_status)}</p>
 ${b.contact_email ? `<p><b>Contact email:</b> ${esc(b.contact_email)}</p>` : ''}
 ${b.contact_phone ? `<p><b>Contact phone:</b> ${esc(b.contact_phone)}</p>` : ''}
 ${items.map((i) => `<p>• ${esc(i.label)} × ${i.quantity} — ${esc(formatMoney(i.amount))}</p>`).join('')}
-<h3>Total: ${esc(formatMoney(b.total))}</h3>${qr ? `<img src="${qr}" width="180" height="180"/><p>Show this QR or give the host your booking ID at check-in.</p>` : `<p>Give the host your booking ID at check-in.</p>`}</body></html>`;
+${related.map((item) => `<h2>${esc(item.listings?.title || 'Additional booking')}</h2><p><b>Dates:</b> ${esc(item.start_date)} to ${esc(item.end_date)}${item.start_time ? ` · ${esc(hm(item.start_time))}` : ''}</p>${[].concat(item.booking_items || []).map((i) => `<p>• ${esc(i.label)} × ${i.quantity} — ${esc(formatMoney(i.amount))}</p>`).join('')}`).join('')}
+<h3>Trip total: ${esc(formatMoney(tripTotal))}</h3>${qr ? `<img src="${qr}" width="180" height="180"/><p>Show this QR or give the host your booking ID at check-in.</p>` : `<p>Give the host your booking ID at check-in.</p>`}</body></html>`;
 
 const Section = ({ icon, title, children }) => (
   <View style={s.card}>
@@ -87,22 +88,72 @@ export default function BookingDetail({ route, navigation }) {
     try {
       const { data: b, error } = await supabase.from('bookings').select('*, listings(*), booking_items(*), booking_dropoffs(*)').eq('id', id).single();
       if (error) throw error;
-      const { data: kids } = await supabase.from('bookings').select('*, listings(id,title,category), booking_items(*)').eq('parent_booking_id', id).order('start_date');
+      const kidsResult = b.package_id
+        ? await supabase.from('bookings').select('*, listings(id,title,category), booking_items(*)').eq('package_id', b.package_id).neq('id', id).order('start_date')
+        : await supabase.from('bookings').select('*, listings(id,title,category), booking_items(*)').eq('parent_booking_id', id).order('start_date');
+      if (kidsResult.error) throw kidsResult.error;
+      const kids = kidsResult.data || [];
       let pkg = null; let veh = null;
-      if (b.package_id) pkg = (await supabase.from('trip_packages').select('*').eq('id', b.package_id).maybeSingle()).data;
+      if (b.package_id) {
+        const { data, error: packageError } = await supabase.from('trip_packages').select('*').eq('id', b.package_id).maybeSingle();
+        if (packageError) throw packageError;
+        pkg = data;
+      }
       if (pkg?.vehicle_id) veh = (await supabase.from('vehicles').select('*').eq('id', pkg.vehicle_id).maybeSingle()).data;
-      const saved = { b, kids: kids || [], pkg, veh };
+      const saved = { b, kids, pkg, veh };
       setD(saved); setErr(null); setOffline(false);
       if (session?.user?.id) AsyncStorage.setItem(key, JSON.stringify(saved)).catch((storageError) => console.warn('Could not cache booking details:', storageError.message));
+      return saved;
     } catch (e) {
       const cached = session?.user?.id ? await AsyncStorage.getItem(key) : null;
       if (cached) {
-        try { setD(JSON.parse(cached)); setErr(null); setOffline(true); }
+        try { const saved = JSON.parse(cached); setD(saved); setErr(null); setOffline(true); return saved; }
         catch (cacheError) { setErr(cacheError.message); setD(null); }
       } else { setErr(e.message); setD(null); }
+      return null;
     }
   }, [id, session?.user?.id]);
-  useFocusEffect(useCallback(() => { load(); }, [load]));
+  useFocusEffect(useCallback(() => {
+    let active = true; let timer; let checks = 0;
+    const refresh = async () => {
+      if (!active) return;
+      const current = await load();
+      if (active && route.params?.promptDownload && current?.b?.payment_status !== 'paid' && checks < 20) {
+        checks += 1;
+        timer = setTimeout(refresh, 2000);
+      }
+    };
+    refresh();
+    return () => { active = false; if (timer) clearTimeout(timer); };
+  }, [load, route.params?.promptDownload]));
+
+  const downloadPrompted = useRef(false);
+  const record = d?.b;
+  const bookingItems = [].concat(record?.booking_items || []);
+  const download = () => {
+    if (!record) return;
+    const run = async (qr) => {
+      try {
+        const tripTotal = d?.pkg?.total ?? record.total;
+        const { uri } = await Print.printToFileAsync({ html: ticketHtml(record, bookingItems, d?.kids || [], tripTotal, qr, formatMoney) });
+        const dir = FileSystem.documentDirectory + 'bookings/';
+        await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
+        const dest = `${dir}booking-${String(record.id).slice(0, 8)}.pdf`;
+        await FileSystem.copyAsync({ from: uri, to: dest });
+        if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(dest, { mimeType: 'application/pdf', dialogTitle: 'Save or share your booking' });
+        else Alert.alert('Saved', 'Your booking was saved on this phone.');
+      } catch (e) { Alert.alert('Could not save', e.message); }
+    };
+    if (qrRef.current?.toDataURL) qrRef.current.toDataURL((x) => run('data:image/png;base64,' + x)); else run(null);
+  };
+  useEffect(() => {
+    if (!route.params?.promptDownload || record?.payment_status !== 'paid' || downloadPrompted.current) return;
+    downloadPrompted.current = true;
+    Alert.alert('Booking confirmed', 'Would you like to download a PDF copy of your booking?', [
+      { text: 'Not now', style: 'cancel' },
+      { text: 'Download booking', onPress: download },
+    ]);
+  }, [route.params?.promptDownload, record?.payment_status]);
 
   if (d === undefined) return <Loader />;
   if (!d) return <Muted style={{ margin: 24 }}>{err || 'This booking is not available.'}</Muted>;
@@ -112,43 +163,30 @@ export default function BookingDetail({ route, navigation }) {
     ? { label: 'No-show under review', color: '#B45309', bg: '#FEF3E2' }
     : statusStyle(b.status);
   const L = b.listings || {};
-  const items = [].concat(b.booking_items || []);
+  const items = bookingItems;
   const drop = [].concat(b.booking_dropoffs || [])[0];
   const isReturn = (b.trip_type || pkg?.trip_type) === 'return';
   const hasTransport = !!(b.pickup_location || pkg?.pickup_location || drop || veh || b.return_date);
   const mainTotal = Number(b.total || 0);
   const addonTotal = kids.reduce((x, k) => x + Number(k.total || 0), 0);
   const transfer = Number(pkg?.transfer_price || 0);
-  const grand = pkg && pkg.total != null ? Number(pkg.total) : mainTotal + addonTotal + transfer;
+  const grand = mainTotal + addonTotal + transfer;
   const paid = b.payment_status === 'paid';
-  const unpaid = b.payment_status === 'unpaid' && b.status === 'pending';
+  const unpaid = b.payment_status === 'unpaid' && ['pending', 'accepted'].includes(b.status);
   const showQR = ['accepted', 'completed'].includes(b.status) && !b.checked_in_at && ['hotel', 'campsite', 'event'].includes(L.category) && !!b.qr_token;
   const hoursLeft = (new Date(`${String(b.start_date).slice(0, 10)}T${(b.start_time || '09:00').slice(0, 5)}:00`) - Date.now()) / 3600000;
 
   const openListing = (lid) => navigation.navigate('ListingDetail', { id: lid });
   const pay = async () => {
     setBusy(true);
-    try { choosePayment(navigation, b.package_id ? { purpose: 'package', packageId: b.package_id } : { purpose: 'booking', bookingId: b.id }); }
+    try { choosePayment(navigation, b.package_id
+      ? { purpose: 'package', packageId: b.package_id, expectedTotal: grand }
+      : { purpose: 'booking', bookingId: b.id, expectedTotal: grand }); }
     catch (e) { Alert.alert('Error', e.message); } finally { setBusy(false); }
   };
   const answerCancel = async (ok) => { const { error } = await supabase.rpc('respond_cancel_request', { p_booking: b.id, p_accept: ok }); if (error) Alert.alert('Error', error.message); load(); };
   const cancel = () => Alert.alert('Cancel this unpaid booking?', 'You can cancel until 6 hours before the visit.', [{ text: 'No' }, { text: 'Yes', onPress: async () => { const { error } = await supabase.rpc('cancel_booking', { p_booking: b.id }); if (error) Alert.alert('Error', error.message); load(); } }]);
   const addOns = () => navigation.navigate('AddOns', { main: b, listing: L });
-  const download = () => {
-    const run = async (qr) => {
-      try {
-        const { uri } = await Print.printToFileAsync({ html: ticketHtml(b, items, qr, formatMoney) });
-        const dir = FileSystem.documentDirectory + 'bookings/';
-        await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
-        const dest = `${dir}booking-${String(b.id).slice(0, 8)}.pdf`;
-        await FileSystem.copyAsync({ from: uri, to: dest });
-        if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(dest, { mimeType: 'application/pdf', dialogTitle: 'Save or share your booking' });
-        else Alert.alert('Saved', 'Your booking was saved on this phone.');
-      } catch (e) { Alert.alert('Could not save', e.message); }
-    };
-    if (qrRef.current?.toDataURL) qrRef.current.toDataURL((x) => run('data:image/png;base64,' + x)); else run(null);
-  };
-
   return (
     <ScrollView style={{ backgroundColor: '#F4F7F5' }} contentContainerStyle={{ padding: 12, paddingBottom: 40 }}>
       {/* summary */}

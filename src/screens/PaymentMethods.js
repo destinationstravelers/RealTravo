@@ -3,6 +3,8 @@ import { Alert, Platform, ScrollView, Text, View } from 'react-native';
 import Constants from 'expo-constants';
 import { StripeProvider, usePlatformPay } from '@stripe/stripe-react-native';
 import { startPayment } from '../lib/payments';
+import { supabase } from '../lib/supabase';
+import { useAuth } from '../lib/AuthContext';
 import { Btn, Card, H, Muted } from '../components/ui';
 import { C } from '../lib/theme';
 
@@ -13,14 +15,25 @@ const stripeTestEnv = __DEV__ || process.env.EXPO_PUBLIC_STRIPE_TEST_MODE === 't
 
 function PaymentMethodsContent({ route, navigation, googlePayAvailable, onGooglePay }) {
   const params = route.params || {};
+  const { formatMoney } = useAuth();
   const [selected, setSelected] = useState(params.useBalance && params.purpose === 'booking' ? 'balance' : 'card');
   const [busy, setBusy] = useState(false);
   const allowBalance = params.useBalance && params.purpose === 'booking';
 
-  const finish = (message) => {
+  const finish = async (message) => {
+    let bookingId = params.bookingId;
+    if (!bookingId && params.packageId) {
+      const { data, error } = await supabase.from('bookings').select('id')
+        .eq('package_id', params.packageId).order('start_date').limit(1).maybeSingle();
+      if (!error) bookingId = data?.id;
+    }
     navigation.popToTop();
-    navigation.navigate('Tabs', { screen: 'Trips', params: { tab: 'pending', ts: Date.now() } });
-    Alert.alert('Payment received', message);
+    if (bookingId) {
+      navigation.navigate('BookingDetail', { id: bookingId, promptDownload: true });
+    } else {
+      navigation.navigate('Tabs', { screen: 'Trips', params: { tab: 'pending', ts: Date.now() } });
+      Alert.alert('Payment received', `${message} Open My Trips to view your booking.`);
+    }
   };
 
   const pay = async () => {
@@ -29,7 +42,7 @@ function PaymentMethodsContent({ route, navigation, googlePayAvailable, onGoogle
       if (selected === 'google_pay') {
         const result = await onGooglePay();
         if (result?.cancelled) return;
-        finish('We are confirming your payment. Your booking will update shortly.');
+        await finish('We are confirming your payment. Your booking will update shortly.');
         return;
       }
 
@@ -40,9 +53,9 @@ function PaymentMethodsContent({ route, navigation, googlePayAvailable, onGoogle
         useBalance: method === 'balance',
       });
       if (result.paid_with_balance) {
-        finish('Paid from your account balance.');
+        await finish('Paid from your account balance.');
       } else if (result.authorization_url) {
-        navigation.replace('Pay', { url: result.authorization_url });
+        navigation.replace('Pay', { url: result.authorization_url, bookingId: params.bookingId, packageId: params.packageId });
       } else {
         throw new Error('The payment provider did not return a checkout link.');
       }
@@ -80,6 +93,11 @@ function PaymentMethodsContent({ route, navigation, googlePayAvailable, onGoogle
     <ScrollView contentContainerStyle={{ paddingBottom: 24 }}>
       <H>Choose a payment method</H>
       <Muted style={{ marginHorizontal: 12 }}>Your payment details are handled securely by the payment provider.</Muted>
+      {params.expectedTotal != null && Number.isFinite(Number(params.expectedTotal)) && <Card style={{ backgroundColor: '#EAF3EE' }}>
+        <Text style={{ fontWeight: '700' }}>Payment total</Text>
+        <Text style={{ color: C.primary, fontSize: 22, fontWeight: '800', marginTop: 4 }}>{formatMoney(Number(params.expectedTotal))}</Text>
+        <Muted>The payment request will use this same total.</Muted>
+      </Card>}
       {methodCard('card', 'Card', 'Pay securely with a debit or credit card through Paystack.', '💳')}
       {methodCard('mpesa', 'M-Pesa', 'Pay with M-Pesa through Paystack mobile money.', '📱')}
       {allowBalance && methodCard('balance', 'Account balance', 'Use your RealTravo balance for this booking.', '👛')}

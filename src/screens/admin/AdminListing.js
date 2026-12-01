@@ -30,14 +30,18 @@ export default function AdminListing({ route, navigation }) {
       supabase.from('listing_contacts').select('*').eq('listing_id', id).maybeSingle(),
       supabase.from('profiles').select('first_name,last_name,country,phone,gender,role,is_bnb_verified').eq('id', l.owner_id).maybeSingle(),
       supabase.from('host_verifications').select('status,legal_name,document_type,city').eq('user_id', l.owner_id).maybeSingle()]);
-    setD({ l, prices: prices || [], contact, owner, ver }); setNote(l.admin_note || '');
+    const parentResult = l.parent_listing_id
+      ? await supabase.from('listings').select('id,title,category,status').eq('id', l.parent_listing_id).maybeSingle()
+      : { data: null, error: null };
+    if (parentResult.error) throw parentResult.error;
+    setD({ l, prices: prices || [], contact, owner, ver, parent: parentResult.data }); setNote(l.admin_note || '');
     navigation.setOptions({ title: l.title });
     })();
   }).catch((error) => { setDenied(true); Alert.alert('Could not open listing', error.message); }); }, [id]);
   if (denied) return <View style={{ padding: 20 }}><Muted>You do not have permission to review listings.</Muted></View>;
   if (!d || !access) return <Loader />;
   const canManage = canManageAdminPage(access, 'listings');
-  const { l, prices, contact, owner, ver } = d; const p = l.providers || {};
+  const { l, prices, contact, owner, ver, parent } = d; const p = l.providers || {};
   const openDoc = async (bucket, path) => { const { data } = await supabase.storage.from(bucket).createSignedUrl(path, 600); if (data) Linking.openURL(data.signedUrl); else Alert.alert('File not found'); };
   const setStatus = async (status) => {
     if (status === 'rejected' && !note.trim()) return Alert.alert('Write a note', 'Tell the host what to fix before sending it back.');
@@ -50,6 +54,8 @@ export default function AdminListing({ route, navigation }) {
       <ScrollView horizontal showsHorizontalScrollIndicator={false}>{(l.photos.length ? l.photos : [null]).map((u, i) => <Img key={i} uri={u} category={l.category} style={{ width: 260, height: 170, marginRight: 4 }} />)}</ScrollView>
       <Block title={l.title}>
         <Row k="Category" v={l.category} /><Row k="Status" v={`${l.status}${l.verified_once ? ' · was verified before' : ''}`} /><Row k="Created" v={new Date(l.created_at).toLocaleString()} />
+        <Row k="Parent venue" v={parent ? `${parent.title} · ${parent.category} · ${parent.status}` : null} />
+        <Row k="Rooms" v={l.rooms_count} />
         <Row k="Description" v={l.description} /><Row k="Overnight accommodation" v={l.accommodation_available ? 'Available' : 'Not available'} /><Row k="Previous admin note" v={l.admin_note} />
       </Block>
       <Block title="Host and documents">

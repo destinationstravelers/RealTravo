@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { View, Text, SectionList, TouchableOpacity, RefreshControl, StyleSheet } from 'react-native';
+import { Alert, View, Text, SectionList, TouchableOpacity, RefreshControl, StyleSheet } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
 import { supabase, PAGE_SIZE } from '../lib/supabase';
@@ -7,8 +7,7 @@ import { useAuth } from '../lib/AuthContext';
 import { Btn, Muted, Pager, Loader } from '../components/ui';
 import { C } from '../lib/theme';
 
-/* Icon + tint per notification type.
-   `n.type` is optional: if your table has no `type` column, everything falls back to "default". */
+
 const TYPES = {
   booking:  { icon: 'calendar',        bg: '#E3EDE8', fg: C.primary },
   payment:  { icon: 'card',            bg: '#E6F0FA', fg: '#2F6FB2' },
@@ -80,9 +79,19 @@ export default function Notifications({ navigation }) {
   };
 
   const open = async (n) => {
-    if (n.read) return;
-    setRows((r) => r.map((x) => (x.id === n.id ? { ...x, read: true } : x))); // optimistic
-    await supabase.from('notifications').update({ read: true }).eq('id', n.id);
+    if (!n.read) {
+      setRows((r) => r.map((x) => (x.id === n.id ? { ...x, read: true } : x)));
+      const { error } = await supabase.from('notifications').update({ read: true }).eq('id', n.id);
+      if (error) {
+        Alert.alert('Could not open notification', error.message);
+        return;
+      }
+    }
+    if (n.data?.type === 'booking_pending_payment') {
+      navigation.navigate('Tabs', { screen: 'Trips', params: { tab: 'pending', ts: Date.now() } });
+    } else if (n.data?.booking_id) {
+      navigation.navigate('BookingDetail', { id: n.data.booking_id });
+    }
   };
 
   if (!session) {
@@ -131,7 +140,8 @@ export default function Notifications({ navigation }) {
           ListFooterComponent={rows.length ? <Pager page={page} setPage={setPage} hasMore={more} /> : null}
           renderSectionHeader={({ section }) => <Text style={s.sectionTitle}>{section.title}</Text>}
           renderItem={({ item: n, index, section }) => {
-            const t = n.urgent ? { icon: 'alert-circle', bg: '#FBE7E5', fg: C.danger } : TYPES[n.type] || TYPES.default;
+            const type = n.data?.type || n.type;
+            const t = n.urgent ? { icon: 'alert-circle', bg: '#FBE7E5', fg: C.danger } : TYPES[type] || TYPES.default;
             const first = index === 0;
             const last = index === section.data.length - 1;
             return (

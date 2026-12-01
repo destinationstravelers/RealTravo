@@ -35,7 +35,8 @@ export async function nearbyAvailableListings({ listing, categories, date, guest
           .from('listing_prices')
           .select('listing_id')
           .in('listing_id', newListings.map((item) => item.id))
-          .in('kind', ['facility', 'activity']);
+          .in('kind', ['facility', 'activity'])
+          .eq('is_available', true);
         if (pricesError) throw pricesError;
         facilityListingIds = new Set((prices || []).map((price) => price.listing_id));
       }
@@ -44,7 +45,7 @@ export async function nearbyAvailableListings({ listing, categories, date, guest
         .filter((item) => metadataById.has(item.id))
         .map((item) => ({ ...item, ...metadataById.get(item.id) }));
       const eligible = candidates.filter((item) => {
-        const isStay = ['hotel', 'resort', 'campsite', 'airbnb'].includes(item.category) || item.accommodation_available;
+        const isStay = item.category !== 'attraction' && (['hotel', 'resort', 'campsite', 'airbnb'].includes(item.category) || item.accommodation_available);
         if (group === 'stay' && !isStay) return false;
         if (group === 'facilities' && !facilityListingIds.has(item.id)) return false;
 

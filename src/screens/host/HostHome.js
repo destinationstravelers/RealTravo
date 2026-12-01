@@ -406,11 +406,11 @@ export default function HostHome({ navigation }) {
         <View style={styles.modalBackdrop}>
           <View style={styles.deleteDialog}>
             <Text style={styles.dialogTitle}>Delete {selectedIds.length} listing{selectedIds.length === 1 ? '' : 's'}?</Text>
-            <Text style={styles.dialogText}>This action cannot be undone. Type confirm delete to continue.</Text>
+            <Text style={styles.dialogText}>This action cannot be undone. Type confirm to continue.</Text>
             <TextInput
               value={deleteConfirmation}
               onChangeText={setDeleteConfirmation}
-              placeholder="confirm delete"
+              placeholder="confirm"
               autoCapitalize="none"
               autoCorrect={false}
               style={styles.confirmInput}
@@ -420,9 +420,9 @@ export default function HostHome({ navigation }) {
                 <Text style={styles.cancelDeleteText}>Cancel</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                disabled={deleting || deleteConfirmation !== 'confirm delete'}
+                disabled={deleting || deleteConfirmation !== 'confirm'}
                 onPress={deleteSelected}
-                style={[styles.confirmDelete, (deleting || deleteConfirmation !== 'confirm delete') && styles.disabledDelete]}
+                style={[styles.confirmDelete, (deleting || deleteConfirmation !== 'confirm') && styles.disabledDelete]}
               >
                 <Text style={styles.confirmDeleteText}>{deleting ? 'Deleting…' : 'Delete'}</Text>
               </TouchableOpacity>

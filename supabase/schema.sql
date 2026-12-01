@@ -4,7 +4,7 @@ create extension if not exists pgcrypto;
 create extension if not exists pg_trgm with schema extensions;
 
 create type user_role as enum ('user','provider','admin');
-create type listing_category as enum ('hotel','resort','campsite','airbnb','activity','event','guide');
+create type listing_category as enum ('hotel','resort','campsite','attraction','airbnb','activity','event','guide');
 create type review_status as enum ('draft','pending','approved','rejected','hidden');
 create type booking_status as enum ('pending','accepted','declined','cancelled','completed');
 create type payment_status as enum ('unpaid','paid','refunded');
@@ -222,6 +222,8 @@ create table listings (
   owner_id uuid not null references profiles(id) on delete cascade,
   category listing_category not null, title text not null, description text,
   country text not null, region text, location_name text, google_place_id text, lat double precision, lng double precision,
+  parent_listing_id uuid references listings(id) on delete set null,
+  rooms_count int check (rooms_count is null or rooms_count > 0),
   photos text[] not null default '{}', video_url text, facilities text[] not null default '{}',
   accommodation_available boolean not null default false,
   open_days text[] not null default '{mon,tue,wed,thu,fri,sat,sun}', open_time time, close_time time,
@@ -236,27 +238,61 @@ create table listings (
   verified_once boolean not null default false,
   created_at timestamptz not null default now(), updated_at timestamptz not null default now());
 create index listings_provider_category_active_idx on listings(provider_id, category) where deleted_at is null;
+create index listings_parent_listing_idx on listings(parent_listing_id) where parent_listing_id is not null;
 create index listings_search on listings(category, country, region, status);
 create index listings_title_trgm on listings using gin (title extensions.gin_trgm_ops);
 
 create or replace function enforce_listing_rules() returns trigger language plpgsql security definer set search_path = public as $$
-declare p providers; o profiles;
+declare p providers; o profiles; venue listings; parent_changed boolean;
 begin
-  select * into p from providers where id = new.provider_id; select * into o from profiles where id = new.owner_id;
-  if p.user_id <> new.owner_id then raise exception 'Provider mismatch'; end if;
+  select * into p from providers where id = new.provider_id;
+  select * into o from profiles where id = new.owner_id;
+  if p.id is null or p.user_id <> new.owner_id then raise exception 'Provider mismatch'; end if;
+  parent_changed := tg_op = 'INSERT' or new.parent_listing_id is distinct from old.parent_listing_id;
   if not admin_can_manage('listings') then
     if p.verification <> 'approved' then raise exception 'Your provider registration is not verified yet'; end if;
-    if new.category = 'event' and p.category = 'airbnb' then raise exception 'Airbnb hosts cannot list events'; end if;
-    if new.category in ('hotel','resort') and p.category <> 'hotel' then raise exception 'Your registration is for %, not %', p.category, new.category; end if;
-    if new.category = 'campsite' and p.category <> new.category then raise exception 'Your registration is for %, not %', p.category, new.category; end if;
-    if new.category = 'guide' and p.category not in ('activity','guide') then raise exception 'Your registration is for %, not %', p.category, new.category; end if;
-    if new.category in ('hotel','resort','campsite') and (p.tra_number is null or p.registration_number is null or p.registration_document_url is null) then
-      raise exception 'TRA number, registration number and registration document are required for %', new.category; end if;
-    if new.category = 'guide' and p.category = 'guide' and (p.tra_number is null or p.registration_number is null or p.registration_document_url is null) then
-      raise exception 'TRA number, registration number and registration document are required for %', new.category; end if;
-    if new.category = 'guide' and p.category = 'activity' and (p.registration_number is null or p.registration_document_url is null) then
+    if new.category in ('hotel','resort','campsite','attraction') then
+      if (new.category in ('hotel','resort') and p.category <> 'hotel')
+        or (new.category in ('campsite','attraction') and p.category <> new.category) then
+        raise exception 'Your registration is for %, not %', p.category, new.category; end if;
+      if p.tra_number is null or p.registration_number is null or p.registration_document_url is null then
+        raise exception 'TRA number, registration number and registration document are required for %', new.category; end if;
+      if new.deleted_at is null and (tg_op = 'INSERT' or new.category is distinct from old.category or old.deleted_at is not null) then
+        perform pg_advisory_xact_lock(hashtext(new.owner_id::text));
+        if exists (select 1 from listings existing where existing.owner_id = new.owner_id and existing.id is distinct from new.id
+          and existing.deleted_at is null and existing.category in ('hotel','resort','campsite','attraction')) then
+          raise exception 'You can host only one hotel, campsite, or attraction. Delete the existing venue before creating another'; end if;
+      end if;
+    end if;
+    if new.category = 'event' and parent_changed then
+      if new.parent_listing_id is null then raise exception 'Events must be linked to an approved hotel, campsite, or attraction'; end if;
+      select * into venue from listings where id = new.parent_listing_id and owner_id = new.owner_id
+        and category in ('hotel','resort','campsite','attraction') and status = 'approved' and deleted_at is null;
+      if venue.id is null then raise exception 'Events can only be created for your approved hotel, campsite, or attraction'; end if;
+      if venue.provider_id <> new.provider_id then raise exception 'Create this event using the provider for its venue'; end if;
+    elsif new.category = 'event' and new.parent_listing_id is null then
+      raise exception 'Events must be linked to an approved hotel, campsite, or attraction'; end if;
+    if new.category = 'airbnb' then
+      if (tg_op = 'INSERT' or new.category is distinct from old.category) and coalesce(new.rooms_count, 0) < 1 then
+        raise exception 'Enter the number of rooms in this accommodation'; end if;
+      if parent_changed and new.parent_listing_id is not null then
+        select * into venue from listings where id = new.parent_listing_id and owner_id = new.owner_id
+          and category in ('hotel','resort','campsite','attraction') and status = 'approved' and deleted_at is null;
+        if venue.id is null then raise exception 'Accommodation can only be linked to your approved hotel, campsite, or attraction'; end if;
+      elsif parent_changed and p.category in ('hotel','campsite','attraction') then
+        raise exception 'Link this accommodation to your approved venue'; end if;
+    elsif new.parent_listing_id is not null then raise exception 'Only events and accommodation can be linked to a venue'; end if;
+    if new.category = 'guide' and p.category not in ('activity','guide') then
+      raise exception 'Your registration is for %, not %', p.category, new.category; end if;
+    if new.category = 'guide' and p.category = 'guide'
+      and (p.tra_number is null or p.registration_number is null or p.registration_document_url is null) then
+      raise exception 'TRA number, registration number and registration document are required for guided tours'; end if;
+    if new.category = 'guide' and p.category = 'activity'
+      and (p.registration_number is null or p.registration_document_url is null) then
       raise exception 'A business registration number and document are required for guided tours'; end if;
-    if new.category in ('airbnb','activity','guide') and not o.is_bnb_verified then raise exception 'Only verified hosts can list %', new.category; end if;
+    if new.category in ('airbnb','activity','guide') and not o.is_bnb_verified
+      and not (new.category = 'airbnb' and new.parent_listing_id is not null) then
+      raise exception 'Only verified hosts can list %', new.category; end if;
   end if;
   new.updated_at := now(); return new; end $$;
 create trigger listings_rules before insert or update on listings for each row execute function enforce_listing_rules();
@@ -273,6 +309,17 @@ begin
   return new; end $$;
 create trigger listings_lock before update on listings for each row execute function lock_listing_core();
 
+create or replace function cascade_linked_listing_visibility() returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if old.status = 'approved' and new.status <> 'approved' then
+    update listings set status = 'hidden' where parent_listing_id = new.id and status = 'approved'; end if;
+  if old.deleted_at is null and new.deleted_at is not null then
+    update listings set deleted_at = new.deleted_at, status = 'hidden'
+      where parent_listing_id = new.id and deleted_at is null; end if;
+  return new; end $$;
+create trigger listings_linked_visibility after update of status, deleted_at on listings
+  for each row execute function cascade_linked_listing_visibility();
+
 create table listing_contacts (listing_id uuid primary key references listings(id) on delete cascade, email text, phone text, whatsapp text);
 create table listing_prices (
   id uuid primary key default gen_random_uuid(), listing_id uuid not null references listings(id) on delete cascade,
@@ -280,7 +327,9 @@ create table listing_prices (
   audience text not null default 'adult' check (audience in ('adult','child','foreigner','resident','group','vip','vvip','regular')),
   unit text not null default 'per_person' check (unit in ('per_person','per_group','per_night','per_day')),
   price numeric not null default 0 check (price >= 0), currency text not null default 'USD', is_optional boolean not null default true, capacity int,
-  photo_urls text[] not null default '{}');
+  is_available boolean not null default true, available_units int check (available_units is null or available_units > 0),
+  max_guests int check (max_guests is null or max_guests > 0),
+  photo_urls text[] not null default '{}', video_url text);
 create table offers (
   id uuid primary key default gen_random_uuid(), listing_id uuid not null references listings(id) on delete cascade,
   title text not null, percent_off numeric not null check (percent_off between 1 and 90),
@@ -317,6 +366,48 @@ create index bookings_user on bookings(user_id); create index bookings_listing o
 create table booking_items (
   id uuid primary key default gen_random_uuid(), booking_id uuid not null references bookings(id) on delete cascade,
   price_id uuid references listing_prices(id), label text not null, quantity int not null default 1, unit_price numeric not null, amount numeric not null);
+create or replace function check_listing_price_availability() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  item listing_prices;
+  listing_category_value listing_category;
+  booking bookings;
+  used int;
+  day date;
+begin
+  if new.price_id is null then return new; end if;
+  select * into item from listing_prices where id = new.price_id for update;
+  if item.id is null then raise exception 'Booking option no longer exists'; end if;
+  if not item.is_available then raise exception 'This option is no longer available'; end if;
+  select category into listing_category_value from listings where id = item.listing_id;
+  if listing_category_value = 'attraction' and item.kind in ('room','facility') then
+    raise exception 'Attractions cannot be booked as accommodation or facilities';
+  end if;
+  if item.kind <> 'room' then return new; end if;
+
+  select * into booking from bookings where id = new.booking_id;
+  if booking.id is null then raise exception 'Booking not found'; end if;
+  if item.max_guests is not null and new.quantity * item.max_guests < booking.guests then
+    raise exception 'Select enough rooms for your group';
+  end if;
+  if item.available_units is null or booking.start_date is null then return new; end if;
+
+  for day in select generate_series(booking.start_date, coalesce(booking.end_date, booking.start_date), interval '1 day')::date loop
+    select coalesce(sum(bi.quantity), 0) into used
+    from booking_items bi
+    join bookings b on b.id = bi.booking_id
+    where bi.price_id = new.price_id
+      and b.id <> new.booking_id
+      and b.status in ('pending','accepted','completed')
+      and b.start_date <= day and coalesce(b.end_date, b.start_date) >= day;
+    if used + new.quantity > item.available_units then
+      raise exception 'Only % rooms of this type remain on %', greatest(item.available_units - used, 0), day;
+    end if;
+  end loop;
+  return new;
+end $$;
+create trigger booking_items_check_price before insert or update of price_id, quantity on booking_items
+for each row execute function check_listing_price_availability();
 create table booking_dropoffs (
   booking_id uuid primary key references bookings(id) on delete cascade,
   user_id uuid not null references profiles(id) on delete cascade,
@@ -525,10 +616,36 @@ begin select daily_limit into lim from listings where id = p_listing and status 
     worst := least(worst, lim - used); end loop;
   return greatest(worst, 0); end $$;
 
+create or replace function get_price_availability(p_price uuid, p_start date, p_end date) returns int
+language plpgsql stable security definer set search_path = public as $$
+declare
+  item listing_prices;
+  day date;
+  used int;
+  worst int;
+begin
+  select p.* into item from listing_prices p
+  join listings l on l.id = p.listing_id
+  where p.id = p_price and l.status = 'approved' and l.deleted_at is null;
+  if item.id is null or not item.is_available then return 0; end if;
+  if item.kind <> 'room' or item.available_units is null then return null; end if;
+  worst := item.available_units;
+  for day in select generate_series(p_start, coalesce(p_end, p_start), interval '1 day')::date loop
+    select coalesce(sum(bi.quantity), 0) into used
+    from booking_items bi
+    join bookings b on b.id = bi.booking_id
+    where bi.price_id = p_price
+      and b.status in ('pending','accepted','completed')
+      and b.start_date <= day and coalesce(b.end_date, b.start_date) >= day;
+    worst := least(worst, item.available_units - used);
+  end loop;
+  return greatest(worst, 0);
+end $$;
+
 create or replace function nearby_listings(p_lat float8, p_lng float8, p_radius_km float8, p_exclude listing_category, p_categories listing_category[], lim int default 20)
 returns table(id uuid, category listing_category, title text, region text, lat float8, lng float8, cover text, rating_avg numeric, from_price numeric, distance_km float8)
 language sql stable set search_path = public as $$
-  select * from (select l.id, l.category, l.title, l.region, l.lat, l.lng, l.photos[1], l.rating_avg, (select min(price) from listing_prices p where p.listing_id = l.id),
+  select * from (select l.id, l.category, l.title, l.region, l.lat, l.lng, l.photos[1], l.rating_avg, (select min(price) from listing_prices p where p.listing_id = l.id and p.is_available),
       6371 * 2 * asin(sqrt(power(sin(radians(l.lat - p_lat)/2),2) + cos(radians(p_lat)) * cos(radians(l.lat)) * power(sin(radians(l.lng - p_lng)/2),2))) as d
     from listings l where l.status = 'approved' and l.deleted_at is null and l.lat is not null
       and (p_exclude is null or l.category <> p_exclude) and (p_categories is null or l.category = any(p_categories))) t
@@ -563,8 +680,12 @@ begin with done as (update bookings set status = 'completed' where status = 'acc
 -- Public cards for search / map (approved listings only, no contact details)
 create or replace view listing_cards with (security_invoker = true) as
 select l.id, l.category, l.title, l.country, l.region, l.location_name, l.lat, l.lng, l.photos[1] as cover, l.rating_avg, l.rating_count, l.is_prioritized, l.event_date,
-       (select min(price) from listing_prices p where p.listing_id = l.id) as from_price
-from listings l where l.status = 'approved' and l.deleted_at is null;
+       (select min(price) from listing_prices p where p.listing_id = l.id and p.is_available) as from_price,
+       l.accommodation_available, l.parent_listing_id, l.rooms_count
+from listings l where l.status = 'approved' and l.deleted_at is null
+  and (l.parent_listing_id is null or exists (
+    select 1 from listings venue where venue.id = l.parent_listing_id and venue.status = 'approved' and venue.deleted_at is null
+  ));
 
 -- ===== Row level security =====
 do $$ declare t text; begin
@@ -657,7 +778,7 @@ grant execute on function admin_can_view_listing(uuid), admin_can_view_provider(
 -- ===== Function permissions =====
 revoke execute on all functions in schema public from public, anon;
 grant execute on function is_admin() to anon, authenticated;
-grant execute on function get_availability(uuid,date,date), nearby_listings(float8,float8,float8,listing_category,listing_category[],int), search_suggestions(text,int) to anon, authenticated;
+grant execute on function get_availability(uuid,date,date), get_price_availability(uuid,date,date), nearby_listings(float8,float8,float8,listing_category,listing_category[],int), search_suggestions(text,int) to anon, authenticated;
 grant execute on function cancel_booking(uuid), get_listing_contact(uuid), respond_booking(uuid,boolean,text), scan_qr(uuid), set_listing_visibility(uuid,boolean), attach_booking_to_package(uuid,uuid),
   report_booking_no_show(uuid,text), resolve_booking_no_show(uuid,text,text) to authenticated;
 grant select on listing_cards to anon, authenticated;
@@ -705,6 +826,10 @@ alter table listings add column if not exists opening_hours jsonb;   -- {"mon":{
 alter table listing_prices add column if not exists description text;
 alter table listing_prices add column if not exists photo_url text;
 alter table listing_prices add column if not exists photo_urls text[] not null default '{}';
+alter table listing_prices add column if not exists video_url text;
+alter table listing_prices add column if not exists is_available boolean not null default true;
+alter table listing_prices add column if not exists available_units int;
+alter table listing_prices add column if not exists max_guests int;
 
 create table countries (id uuid primary key default gen_random_uuid(), name text unique not null, code text, dial_code text, active boolean not null default true);
 alter table countries enable row level security;
@@ -784,7 +909,7 @@ create or replace function top_rated_near(p_lat float8, p_lng float8, p_radius_k
 returns table(id uuid, category listing_category, title text, region text, country text, location_name text, lat float8, lng float8, cover text, rating_avg numeric, rating_count int, from_price numeric, distance_km float8)
 language sql stable set search_path = public as $$
   select * from (select l.id, l.category, l.title, l.region, l.country, l.location_name, l.lat, l.lng, l.photos[1], l.rating_avg, l.rating_count,
-      (select min(price) from listing_prices p where p.listing_id = l.id),
+      (select min(price) from listing_prices p where p.listing_id = l.id and p.is_available),
       6371 * 2 * asin(sqrt(power(sin(radians(l.lat - p_lat)/2),2) + cos(radians(p_lat)) * cos(radians(l.lat)) * power(sin(radians(l.lng - p_lng)/2),2))) as d
     from listings l where l.status = 'approved' and l.deleted_at is null and l.lat is not null) t
   where d <= p_radius_km order by rating_avg desc, rating_count desc, d limit lim; $$;
