@@ -209,7 +209,7 @@ create trigger profiles_protect before update on profiles for each row execute f
 create table providers (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references profiles(id) on delete cascade,
-  category listing_category not null, business_name text not null,
+  category listing_category not null, business_name text not null, details jsonb,
   registration_number text, tra_number text, registration_document_url text,
   country text not null, region text, location_name text, lat double precision, lng double precision,
   contact_email text, contact_phone text, contact_whatsapp text,

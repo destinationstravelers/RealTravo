@@ -4,7 +4,7 @@ import { useFocusEffect } from '@react-navigation/native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../lib/AuthContext';
-import { chooseAndUploadDocument, chooseAndUploadImage, pickAndUploadImagePrivate, takeSelfie } from '../../lib/upload';
+import { chooseAndUploadImage, pickAndUploadImagePrivate, takeSelfie } from '../../lib/upload';
 import { getPosition, reverseInfo, matchRegion } from '../../lib/geo';
 import { pickLocation } from '../../lib/pickBus';
 import { Btn, Input, Label, Chip, Muted, Card } from '../../components/ui';
@@ -30,6 +30,11 @@ const TYPES = [
 ];
 const DOC_TYPES = [['national_id', 'National ID'], ['passport', 'Passport'], ['driving_licence', 'Driving licence']];
 const STAY_TYPES = ['Entire home', 'Apartment', 'Private room', 'Villa / cottage', 'Other'];
+const splitLegalName = (value) => {
+  const [first_name = '', ...remaining] = String(value || '').trim().split(/\s+/).filter(Boolean);
+  const surname = remaining.length ? remaining.pop() : '';
+  return { first_name, second_name: remaining.join(' '), surname };
+};
 const normalizePhone = (value) => {
   const digits = String(value || '').replace(/\D/g, '');
   return digits ? `+${digits}` : null;
@@ -60,10 +65,11 @@ export default function ProviderRegister({ navigation }) {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(null);
+  const [uploadingProviderImage, setUploadingProviderImage] = useState(null);
   const [ver, setVer] = useState(null);           // host_verifications row (identity)
   const [existing, setExisting] = useState([]);   // providers rows (host types already submitted)
   const [cat, setCat] = useState(null);           // chosen host type (null until picked)
-  const [id, setId] = useState({ legal_name: '', document_type: 'national_id', front: null, back: null, selfie: null, street_address: '', city: '' });
+  const [id, setId] = useState({ first_name: '', second_name: '', surname: '', document_type: 'national_id', front: null, back: null, selfie: null, street_address: '', city: '' });
   const [f, setF] = useState({ business_name: '', registration_number: '', tra_number: '', city: '', region: '', location_name: '', lat: null, lng: null, contact_email: session.user.email || '', contact_phone: '', contact_whatsapp: '' });
   const [ab, setAb] = useState({ property_type: '', description: '', bedrooms: '1', beds: '1', bathrooms: '1', max_guests: '2', price_per_night: '', house_rules: '' });
   const [sameWa, setSameWa] = useState(true);
@@ -76,6 +82,7 @@ export default function ProviderRegister({ navigation }) {
   const type = TYPES.find((t) => t.key === cat);
   const needs = type?.docs === 'full';                       // TRA + registration
   const needsReg = type?.docs === 'full' || type?.docs === 'reg';
+  const requiresDocumentBack = id.document_type !== 'passport';
 
   // identity is approved when a verification row exists and is not pending / rejected
   const isVerified = !!ver && ver.status !== 'pending' && ver.status !== 'rejected';
@@ -94,7 +101,7 @@ export default function ProviderRegister({ navigation }) {
     setExisting(p || []); setVer(v || null);
     if (v && !prefilled.current) { // fill the form once so a rejected user can fix it
       prefilled.current = true;
-      setId((x) => ({ ...x, legal_name: v.legal_name || '', document_type: v.document_type || 'national_id', street_address: v.street_address || '', city: v.city || '' }));
+      setId((x) => ({ ...x, ...splitLegalName(v.legal_name), document_type: v.document_type || 'national_id', street_address: v.street_address || '', city: v.city || '' }));
     }
     setLoading(false);
   }, [session.user.id]);
@@ -144,18 +151,32 @@ export default function ProviderRegister({ navigation }) {
       setUploadingImage(null);
     }
   };
+  const uploadProviderImage = async (kind) => {
+    if (uploadingProviderImage) return;
+    setUploadingProviderImage(kind);
+    try {
+      const path = await chooseAndUploadImage(session.user.id, 'provider-docs', kind);
+      if (path && kind === 'tra') setTra(path);
+      if (path && kind === 'registration') setDoc(path);
+    } catch (e) {
+      Alert.alert('Image upload failed', e.message);
+    } finally {
+      setUploadingProviderImage(null);
+    }
+  };
 
   // ---------- Stage 1: identity ----------
   const submitIdentity = async () => {
     if (!country) return Alert.alert('Set your country', 'Add your country in your profile before verification. It must match the country where you host.');
-    if (!id.legal_name.trim() || !id.front || !id.selfie || !id.street_address.trim() || !id.city.trim())
-      return Alert.alert('Identity verification', 'Add your legal name, ID document (front), a selfie, street address and city.');
+    const legalName = [id.first_name.trim(), id.second_name.trim(), id.surname.trim()].filter(Boolean).join(' ');
+    if (!id.first_name.trim() || !id.surname.trim() || !id.front || (requiresDocumentBack && !id.back) || !id.selfie || !id.street_address.trim() || !id.city.trim())
+      return Alert.alert('Identity verification', `Add your first name, surname, document photo${requiresDocumentBack ? ' (front and back)' : ''}, a selfie, street address and city.`);
     setBusy(true);
-    const row = { user_id: session.user.id, legal_name: id.legal_name.trim(), document_type: id.document_type, document_front_path: id.front, document_back_path: id.back,
+    const row = { user_id: session.user.id, legal_name: legalName, document_type: id.document_type, document_front_path: id.front, document_back_path: requiresDocumentBack ? id.back : null,
       selfie_path: id.selfie, street_address: id.street_address.trim(), city: id.city.trim(), status: 'pending', rejection_reason: null };
     const { error } = await supabase.from('host_verifications').upsert(row, { onConflict: 'user_id' });
     setBusy(false);
-    if (error) return Alert.alert('Error', error.message);
+    if (error) return Alert.alert('Error', `${error.message}\n\nIf you need help, please contact Customer Care/Support.`);
     await loadStatus(); // shows the "Pending review" card
   };
 
@@ -216,7 +237,10 @@ export default function ProviderRegister({ navigation }) {
             : detail.includes('providers_registration_number_once') ? 'registration number' : null;
         if (field) return Alert.alert('Already in use', `This ${field} is already registered to another host. Please use a different ${field}.`);
       }
-      return Alert.alert('Error', error.message);
+      if (error.message?.includes("Could not find the 'details' column of 'providers' in the schema cache")) {
+        return Alert.alert('Registration not submitted', 'A database update is needed before your host registration can be saved. Please contact Customer Care/Support or try again later.');
+      }
+      return Alert.alert('Error', `${error.message}\n\nIf you need help, please contact Customer Care/Support.`);
     }
     Alert.alert('Submitted', 'Our team will verify your business. You will be notified.');
     navigation.goBack();
@@ -255,9 +279,13 @@ export default function ProviderRegister({ navigation }) {
         {!country && <Btn kind="ghost" title="Set my country in my profile" onPress={() => navigation.navigate('EditProfile')} />}
       </Card>
 
-      <Label>Legal name (as on your ID)</Label><Input value={id.legal_name} onChangeText={(v) => setId({ ...id, legal_name: v })} />
+      <Label>Legal name (as shown on your ID)</Label>
+      <Input value={id.first_name} onChangeText={(v) => setId((x) => ({ ...x, first_name: v }))} placeholder="First name" autoCapitalize="words" />
+      <Input value={id.second_name} onChangeText={(v) => setId((x) => ({ ...x, second_name: v }))} placeholder="Second name (optional)" autoCapitalize="words" />
+      <Input value={id.surname} onChangeText={(v) => setId((x) => ({ ...x, surname: v }))} placeholder="Surname" autoCapitalize="words" />
       <Label>Document type</Label>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>{DOC_TYPES.map(([k, l]) => <View key={k} style={{ marginBottom: 6 }}><Chip label={l} active={id.document_type === k} onPress={() => setId({ ...id, document_type: k })} /></View>)}</View>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>{DOC_TYPES.map(([k, l]) => <View key={k} style={{ marginBottom: 6 }}><Chip label={l} active={id.document_type === k} onPress={() => setId((x) => ({ ...x, document_type: k, ...(k === 'passport' ? { back: null } : {}) }))} /></View>)}</View>
+      <Muted>{id.document_type === 'passport' ? 'For a passport, upload the photo and details page only; a back photo is not required.' : 'For a national ID or driving licence, both front and back photos are required.'}</Muted>
       <Card style={{ marginHorizontal: 0, marginTop: 10 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 4 }}>
           <MaterialCommunityIcons name="card-account-details-outline" size={22} color="#2563EB" />
@@ -265,7 +293,7 @@ export default function ProviderRegister({ navigation }) {
         </View>
         <Muted>Upload a clear image or take a photo. Images only; PDF files are not accepted.</Muted>
         <Btn kind="ghost" disabled={!!uploadingImage} title={uploadingImage === 'id-front' ? 'Uploading ID front…' : id.front ? '✅ ID front photo ready · change' : 'Upload ID front photo'} onPress={up('front', 'host-verification')} />
-        <Btn kind="ghost" disabled={!!uploadingImage} title={uploadingImage === 'id-back' ? 'Uploading ID back…' : id.back ? '✅ ID back photo ready · change' : 'Upload ID back photo (optional)'} onPress={up('back', 'host-verification')} />
+        {requiresDocumentBack && <Btn kind="ghost" disabled={!!uploadingImage} title={uploadingImage === 'id-back' ? 'Uploading ID back…' : id.back ? '✅ ID back photo ready · change' : 'Upload ID back photo (required)'} onPress={up('back', 'host-verification')} />}
         {(uploadingImage === 'id-front' || uploadingImage === 'id-back') && <ActivityIndicator color="#2563EB" style={{ marginVertical: 8 }} />}
       </Card>
       <Card style={{ marginHorizontal: 0 }}>
@@ -342,9 +370,25 @@ export default function ProviderRegister({ navigation }) {
           <Label>Registration number</Label><Input value={f.registration_number} onChangeText={set('registration_number')} />
           {needs && <>
             <Label>TRA number</Label><Input value={f.tra_number} onChangeText={set('tra_number')} />
-            <Btn kind="ghost" title={tra ? '✅ TRA certificate photo uploaded' : '📎 Upload TRA (any legal document)'} onPress={async () => { try { const p = await chooseAndUploadDocument(session.user.id, 'provider-docs', 'tra'); if (p) setTra(p); } catch (e) { Alert.alert('Upload failed', e.message); } }} />
+            <Card style={{ marginHorizontal: 0, marginTop: 8 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 4 }}>
+                <MaterialCommunityIcons name="file-certificate-outline" size={22} color="#2563EB" />
+                <Text style={{ fontSize: 16, fontWeight: '800', marginLeft: 8 }}>TRA certificate photo</Text>
+              </View>
+              <Muted>Upload a clear photo or take one now. Images only; PDF files are not accepted.</Muted>
+              <Btn kind="ghost" disabled={!!uploadingProviderImage} title={uploadingProviderImage === 'tra' ? 'Adding TRA photo…' : tra ? '✅ TRA photo ready · change' : 'Upload TRA photo'} onPress={() => uploadProviderImage('tra')} />
+              {uploadingProviderImage === 'tra' && <ActivityIndicator color="#2563EB" style={{ marginVertical: 8 }} />}
+            </Card>
           </>}
-          <Btn kind="ghost" title={doc ? '✅ Registration document uploaded' : '📎 Upload registration document'} onPress={async () => { try { setDoc(await chooseAndUploadDocument(session.user.id, 'provider-docs', 'reg')); } catch (e) { Alert.alert('Upload failed', e.message); } }} />
+          <Card style={{ marginHorizontal: 0, marginTop: 8 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 4 }}>
+              <MaterialCommunityIcons name="file-document-outline" size={22} color="#2563EB" />
+              <Text style={{ fontSize: 16, fontWeight: '800', marginLeft: 8 }}>Registration document photo</Text>
+            </View>
+            <Muted>Upload a clear photo or take one now. Images only; PDF files are not accepted.</Muted>
+            <Btn kind="ghost" disabled={!!uploadingProviderImage} title={uploadingProviderImage === 'registration' ? 'Adding registration photo…' : doc ? '✅ Registration photo ready · change' : 'Upload registration photo'} onPress={() => uploadProviderImage('registration')} />
+            {uploadingProviderImage === 'registration' && <ActivityIndicator color="#2563EB" style={{ marginVertical: 8 }} />}
+          </Card>
         </>}
 
         <Label>Country</Label>

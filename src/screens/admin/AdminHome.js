@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigation } from '@react-navigation/native';
 import { pickLocation } from '../../lib/pickBus';
 import CountryPicker from '../../components/CountryPicker';
-import { View, Text, FlatList, Alert, ScrollView, Linking } from 'react-native';
+import { View, Text, FlatList, Alert, ScrollView, Linking, Image, Modal, TouchableOpacity } from 'react-native';
 import { supabase, PAGE_SIZE } from '../../lib/supabase';
 import { pickAndUploadPhoto } from '../../lib/upload';
 import { useAuth } from '../../lib/AuthContext';
@@ -336,18 +336,121 @@ function Airports({ canManage }) {
 }
 
 function HostIds({ canManage }) {
-  const [rows, setRows] = useState([]); const [note, setNote] = useState({}); const [page, setPage] = useState(0);
-  const load = () => supabase.from('host_verifications').select('*').eq('status', 'pending').order('submitted_at').range(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE).then(({ data, error }) => { if (error) Alert.alert('Could not load host IDs', error.message); else setRows(data || []); });
-  useEffect(() => { load(); }, [page]);
-  const view = async (path) => { if (!path) return; const { data } = await supabase.storage.from('host-verification').createSignedUrl(path, 600); if (data) Linking.openURL(data.signedUrl); };
-  const act = async (r, ok) => { const { error } = await supabase.from('host_verifications').update({ status: ok ? 'approved' : 'rejected', rejection_reason: ok ? null : (note[r.id] || 'Please resubmit clear documents'), reviewed_at: new Date().toISOString() }).eq('id', r.id); if (error) Alert.alert('Error', error.message); load(); };
-  return <ScrollView>{rows.length === 0 && page === 0 && <Muted style={{ textAlign: 'center', margin: 30 }}>No pending host IDs</Muted>}
-    {rows.slice(0, PAGE_SIZE).map((r) => <Card key={r.id}><Text style={{ fontWeight: '700' }}>{r.legal_name}</Text><Muted>{r.document_type} · {r.street_address}, {r.city}</Muted>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}><Btn style={{ margin: 2 }} kind="ghost" title="ID front" onPress={() => view(r.document_front_path)} />
-        {r.document_back_path && <Btn style={{ margin: 2 }} kind="ghost" title="ID back" onPress={() => view(r.document_back_path)} />}<Btn style={{ margin: 2 }} kind="ghost" title="Selfie" onPress={() => view(r.selfie_path)} /></View>
-      {canManage && <><Input placeholder="Reason if rejected" value={note[r.id] || ''} onChangeText={(v) => setNote({ ...note, [r.id]: v })} />
-      <View style={{ flexDirection: 'row' }}><Btn style={{ flex: 1, margin: 2 }} title="Approve ID" onPress={() => act(r, true)} /><Btn style={{ flex: 1, margin: 2 }} kind="danger" title="Reject" onPress={() => act(r, false)} /></View></>}</Card>)}
-    <Pager page={page} setPage={setPage} hasMore={rows.length > PAGE_SIZE} /></ScrollView>;
+  const [rows, setRows] = useState([]);
+  const [photos, setPhotos] = useState({});
+  const [note, setNote] = useState({});
+  const [page, setPage] = useState(0);
+  const [status, setStatus] = useState('pending');
+  const [loading, setLoading] = useState(false);
+  const [preview, setPreview] = useState(null);
+  const load = useCallback(async () => {
+    setLoading(true);
+    setRows([]);
+    setPhotos({});
+    try {
+      const { data, error } = await supabase.from('host_verifications').select('*').eq('status', status)
+        .order('submitted_at', { ascending: false }).range(page * PAGE_SIZE, (page + 1) * PAGE_SIZE - 1);
+      if (error) {
+        Alert.alert('Could not load host IDs', error.message);
+        return;
+      }
+      const photoErrors = [];
+      const photoEntries = await Promise.all((data || []).map(async (row) => {
+        const entries = await Promise.all([
+          ['front', 'ID front', row.document_front_path],
+          ['back', 'ID back', row.document_back_path],
+          ['selfie', 'Selfie', row.selfie_path],
+        ].map(async ([key, label, path]) => {
+          if (!path) return [key, null];
+          const { data: signed, error: signedError } = await supabase.storage.from('host-verification').createSignedUrl(path, 3600);
+          if (signedError) {
+            photoErrors.push(`${row.legal_name} · ${label}: ${signedError.message}`);
+            return [key, null];
+          }
+          return [key, signed?.signedUrl || null];
+        }));
+        return [row.id, Object.fromEntries(entries)];
+      }));
+      setRows(data || []);
+      setPhotos(Object.fromEntries(photoEntries));
+      if (photoErrors.length) Alert.alert('Some host ID photos could not be loaded', photoErrors.slice(0, 3).join('\n'));
+    } catch (error) {
+      Alert.alert('Could not load host IDs', error.message || 'An unexpected error occurred.');
+    } finally {
+      setLoading(false);
+    }
+  }, [page, status]);
+  useEffect(() => { load(); }, [load]);
+  const act = async (r, ok) => {
+    const { error } = await supabase.from('host_verifications').update({
+      status: ok ? 'approved' : 'rejected',
+      rejection_reason: ok ? null : (note[r.id] || 'Please resubmit clear documents'),
+      reviewed_at: new Date().toISOString(),
+    }).eq('id', r.id);
+    if (error) return Alert.alert('Could not update host ID', error.message);
+    load();
+  };
+  const statuses = [['pending', 'Pending'], ['approved', 'Approved'], ['rejected', 'Rejected']];
+  return <>
+    <ScrollView contentContainerStyle={{ padding: 12 }}>
+      <Text style={{ fontSize: 20, fontWeight: '800', marginBottom: 8 }}>Host identity applications</Text>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: 8 }}>
+        {statuses.map(([key, label]) => <Chip key={key} label={label} active={status === key} onPress={() => { setStatus(key); setPage(0); }} />)}
+      </View>
+      {loading ? <Loader /> : rows.length === 0
+        ? <Muted style={{ textAlign: 'center', margin: 30 }}>No {status} host IDs</Muted>
+        : rows.map((r) => {
+          const images = [
+            ['front', 'ID front', r.document_front_path],
+            ['back', 'ID back', r.document_back_path],
+            ['selfie', 'Selfie', r.selfie_path],
+          ].filter(([, , path]) => !!path);
+          return <Card key={r.id} style={{ marginHorizontal: 0 }}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
+              <Text style={{ fontWeight: '800', fontSize: 17 }}>{r.legal_name}</Text>
+              <Text style={{ color: r.status === 'approved' ? '#15803D' : r.status === 'rejected' ? '#B91C1C' : '#A16207', fontWeight: '800', textTransform: 'capitalize' }}>{r.status}</Text>
+            </View>
+            <Muted>{r.document_type} · {r.street_address}, {r.city}</Muted>
+            <Muted>Submitted: {r.submitted_at ? new Date(r.submitted_at).toLocaleString() : '—'}</Muted>
+            {r.reviewed_at && <Muted>Reviewed: {new Date(r.reviewed_at).toLocaleString()}</Muted>}
+            {r.rejection_reason && <Muted style={{ color: '#B91C1C' }}>Review note: {r.rejection_reason}</Muted>}
+            <Text style={{ fontWeight: '700', marginTop: 10, marginBottom: 6 }}>Submitted photos</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
+              {images.map(([key, label]) => {
+                const uri = photos[r.id]?.[key];
+                return <View key={key} style={{ width: '32%', marginRight: '1%', marginBottom: 8 }}>
+                  {uri
+                    ? <TouchableOpacity onPress={() => setPreview({ uri, label })} style={{ alignItems: 'center' }}>
+                      <Image source={{ uri }} resizeMode="contain" style={{ width: '100%', height: 118, backgroundColor: '#EEF2F7', borderRadius: 8 }} />
+                      <Text style={{ fontWeight: '700', marginTop: 4 }}>{label} · tap to enlarge</Text>
+                    </TouchableOpacity>
+                    : <View style={{ height: 118, backgroundColor: '#EEF2F7', borderRadius: 8, alignItems: 'center', justifyContent: 'center' }}>
+                      <Muted>{label} unavailable</Muted>
+                    </View>}
+                </View>;
+              })}
+            </View>
+            {canManage && r.status === 'pending' && <>
+              <Input placeholder="Reason if rejected" value={note[r.id] || ''} onChangeText={(v) => setNote((current) => ({ ...current, [r.id]: v }))} />
+              <View style={{ flexDirection: 'row' }}>
+                <Btn style={{ flex: 1, margin: 2 }} title="Approve ID" onPress={() => act(r, true)} />
+                <Btn style={{ flex: 1, margin: 2 }} kind="danger" title="Reject" onPress={() => act(r, false)} />
+              </View>
+            </>}
+          </Card>;
+        })}
+      {!loading && <Pager page={page} setPage={setPage} hasMore={rows.length === PAGE_SIZE} />}
+    </ScrollView>
+    <Modal visible={!!preview} transparent animationType="fade" onRequestClose={() => setPreview(null)}>
+      <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.94)', padding: 12 }}>
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+          <Text style={{ color: '#fff', fontSize: 18, fontWeight: '800' }}>{preview?.label}</Text>
+          <Btn kind="ghost" title="Close" onPress={() => setPreview(null)} />
+        </View>
+        {preview?.uri && <Image source={{ uri: preview.uri }} resizeMode="contain" style={{ flex: 1, width: '100%' }} />}
+      </View>
+    </Modal>
+  </>;
 }
 
 // Terms & privacy: the admin pastes the realtravo.com page address and/or the text, then publishes. Publishing asks everyone to confirm again.
