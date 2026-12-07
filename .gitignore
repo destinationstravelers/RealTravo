@@ -3,3 +3,13 @@ node_modules/
 android/
 ios/
 .cxx/
+node_modules/
+.expo/
+dist/
+web-build/
+.env
+.env.*
+*.jks
+*.keystore
+android/
+ios/

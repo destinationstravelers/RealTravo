@@ -46,9 +46,6 @@ import MyTrips from './src/screens/MyTrips';
 import Chat from './src/screens/Chat';
 import ProfileScreen from './src/screens/ProfileScreen';
 import Wallet from './src/screens/Wallet';
-import TripBuilder from './src/screens/TripBuilder';
-import AirportTransfer from './src/screens/AirportTransfer';
-import CustomTrip from './src/screens/CustomTrip';
 import PayWebView from './src/screens/PayWebView';
 import PaymentMethods from './src/screens/PaymentMethods';
 import ReviewScreen from './src/screens/ReviewScreen';
@@ -79,7 +76,7 @@ const safe = (Comp) => function Safe(props) {
   const i = useSafeAreaInsets();
   return <View style={{ flex: 1, paddingBottom: i.bottom, paddingLeft: i.left, paddingRight: i.right }}><ErrorBoundary><Comp {...props} /></ErrorBoundary></View>;
 };
-const S = Object.fromEntries(Object.entries({ AuthScreen, CompleteProfile, Notifications, BookingScreen, BookingDetail, EditBooking, TravelMap, AddOns, Chat, TripBuilder, AirportTransfer, CustomTrip, PayWebView, PaymentMethods, ReviewScreen,
+const S = Object.fromEntries(Object.entries({ AuthScreen, CompleteProfile, Notifications, BookingScreen, BookingDetail, EditBooking, TravelMap, AddOns, Chat, PayWebView, PaymentMethods, ReviewScreen,
   ProviderRegister, ListingForm, HostBookings, ScanQR, Analytics, PaymentSettings, AdminHome, AdminSection, AdminUsers, PickLocation, EditProfile, Legal, Consent, Inquiry, HostInquiries, ChangePassword, Inbox, ChangeEmail, BookingForms, BookingFormScreen, AdminListing, Wallet }).map(([k, v]) => [k, safe(v)]));
 // one crashing screen never closes the whole app
 const guard = (Comp) => function Guard(props) { return <ErrorBoundary><Comp {...props} /></ErrorBoundary>; };
@@ -138,9 +135,6 @@ function Root() {
       <Stack.Screen name="PickLocation" component={S.PickLocation} options={{ ...none }} />
       <Stack.Screen name="AddOns" component={S.AddOns} options={{ title: 'Complete your travel', ...bookingHeader }} />
       <Stack.Screen name="Chat" component={S.Chat} />
-      <Stack.Screen name="TripBuilder" component={S.TripBuilder} options={{ title: tr('custom') }} />
-      <Stack.Screen name="AirportTransfer" component={S.AirportTransfer} options={{ title: tr('transfer'), ...bookingHeader }} />
-      <Stack.Screen name="CustomTrip" component={S.CustomTrip} options={{ title: 'Custom trip request', ...bookingHeader }} />
       <Stack.Screen name="Pay" component={S.PayWebView} options={{ title: 'Pay securely' }} />
       <Stack.Screen name="PaymentMethods" component={S.PaymentMethods} options={{ title: 'Payment method' }} />
       <Stack.Screen name="Review" component={S.ReviewScreen} />

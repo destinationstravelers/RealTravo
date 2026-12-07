@@ -56,7 +56,7 @@ Deno.serve(async (req) => {
         if (userError) throw userError;
         recipient = data.user?.email;
       }
-      if (!recipient) throw new Error('The booking has no email address.');
+      if (!recipient) throw new Error('The notification recipient has no email address.');
 
       const body = String(notification.body || '');
       const isPendingPayment = notification.data?.type === 'booking_pending_payment';

@@ -297,7 +297,7 @@ export default function BookingDetail({ route, navigation }) {
         {paid && !CANCELLED.includes(b.status) && <Btn kind="ghost" title="⬇️ Download booking (PDF)" onPress={download} />}
         {paid && ['pending', 'accepted', 'completed'].includes(b.status) && <Btn kind="ghost" title="💬 Chat with host" onPress={() => navigation.navigate('Chat', { bookingId: b.id, title: L.title })} />}
         {['accepted', 'completed'].includes(b.status) && paid && <Btn kind="ghost" title={`⭐ ${tr('review')}`} onPress={() => navigation.navigate('Review', { booking: b })} />}
-        {['pending', 'accepted'].includes(b.status) && paid && <Btn kind="ghost" title="➕ Add pickup / stopover / stay / activity" onPress={addOns} />}
+        {['pending', 'accepted'].includes(b.status) && paid && <Btn kind="ghost" title="➕ Add accommodation / activity" onPress={addOns} />}
         {paid && ['pending', 'accepted'].includes(b.status) && <Muted style={{ marginTop: 4 }}>Paid bookings cannot be cancelled.</Muted>}
         {unpaid && (hoursLeft > 6
           ? <Btn kind="danger" title={tr('cancel')} onPress={cancel} />

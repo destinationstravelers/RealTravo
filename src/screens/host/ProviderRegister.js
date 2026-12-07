@@ -13,23 +13,18 @@ import PhoneField from '../../components/PhoneField';
 
 // Host types the user can choose AFTER their identity is approved.
 // "key" is the providers.category value saved in the database.
-// multi:  true  -> the host can register several provider profiles of this type
-//         false -> one registration only
 // events: true -> the host may publish events at an approved main venue.
 const TYPES = [
-  { key: 'hotel', label: 'Hotel / restaurant', docs: 'full', multi: false, events: true,
-    help: 'You can list one hotel or resort. Once it is approved, you can add accommodation and multiple events at that venue. TRA and a business registration document are required.' },
-  { key: 'activity', label: 'Trips, tours & activities', docs: 'reg', multi: false, events: false,
-    help: 'Verified once as a company or business. You can list many trips, guided tours and activities. Events must be attached to an approved hotel, campsite, or attraction. A business registration number and document are required.' },
-  { key: 'campsite', label: 'Campsite', docs: 'full', multi: false, events: true,
+  { key: 'hotel', label: 'Hotel / Resort', docs: 'full', events: true,
+    help: 'You can list one hotel or resort. Once it is approved, you can add accommodation, activities and multiple events at that venue. TRA and a business registration document are required.' },
+  { key: 'activity', label: 'Trips & tours', docs: 'reg', events: false,
+    help: 'Verified once as a company or business. You can list many trips, tours and activities. Events must be attached to an approved hotel, campsite, or attraction. A business registration number and document are required.' },
+  { key: 'campsite', label: 'Campsite', docs: 'full', events: true,
     help: 'You can list one campsite. Once it is approved, you can add accommodation and multiple events at that venue. TRA and a business registration document are required.' },
-  { key: 'attraction', label: 'Attraction', docs: 'full', multi: false, events: true,
+  { key: 'attraction', label: 'Attraction', docs: 'full', events: true,
     help: 'You can list one attraction with facilities and ticket options, but not accommodation. Once approved, you can add multiple events at that venue. TRA and a business registration document are required.' },
-  { key: 'airbnb', label: 'Airbnb', docs: 'none', multi: true, events: false,
-    help: 'List as many Airbnb stays as you like, each with its own details. No business documents are needed beyond your verified ID. Airbnb hosts cannot host events or activities.' },
 ];
 const DOC_TYPES = [['national_id', 'National ID'], ['passport', 'Passport'], ['driving_licence', 'Driving licence']];
-const STAY_TYPES = ['Entire home', 'Apartment', 'Private room', 'Villa / cottage', 'Other'];
 const splitLegalName = (value) => {
   const [first_name = '', ...remaining] = String(value || '').trim().split(/\s+/).filter(Boolean);
   const surname = remaining.length ? remaining.pop() : '';
@@ -40,7 +35,7 @@ const normalizePhone = (value) => {
   return digits ? `+${digits}` : null;
 };
 
-// Use this in ListingForm / HostHome to hide the "event" and "activity" options for Airbnb hosts
+// Use this in ListingForm / HostHome to hide options unsupported by a provider category.
 export const canHostEvents = (category) => !!TYPES.find((t) => t.key === category)?.events;
 
 // Direct routes to the other host pages. Change the names (second item) to match your navigator.
@@ -71,13 +66,11 @@ export default function ProviderRegister({ navigation }) {
   const [cat, setCat] = useState(null);           // chosen host type (null until picked)
   const [id, setId] = useState({ first_name: '', second_name: '', surname: '', document_type: 'national_id', front: null, back: null, selfie: null, street_address: '', city: '' });
   const [f, setF] = useState({ business_name: '', registration_number: '', tra_number: '', city: '', region: '', location_name: '', lat: null, lng: null, contact_email: session.user.email || '', contact_phone: '', contact_whatsapp: '' });
-  const [ab, setAb] = useState({ property_type: '', description: '', bedrooms: '1', beds: '1', bathrooms: '1', max_guests: '2', price_per_night: '', house_rules: '' });
   const [sameWa, setSameWa] = useState(true);
   const [doc, setDoc] = useState(null); const [tra, setTra] = useState(null);
   const [regions, setRegions] = useState([]); const [cities, setCities] = useState([]);
   const prefilled = useRef(false);
   const set = (k) => (v) => setF((x) => ({ ...x, [k]: v }));
-  const setA = (k) => (v) => setAb((x) => ({ ...x, [k]: v }));
 
   const type = TYPES.find((t) => t.key === cat);
   const needs = type?.docs === 'full';                       // TRA + registration
@@ -90,7 +83,7 @@ export default function ProviderRegister({ navigation }) {
   const active = existing.find((p) => p.verification !== 'rejected');
   const lockedType = active ? TYPES.find((t) => t.key === active.category) : null;
   const visibleTypes = lockedType ? [lockedType] : TYPES;
-  const canAddMore = !lockedType || lockedType.multi;        // only Airbnb can add another one
+  const canAddMore = !lockedType;
 
   // reload the status every time the page comes into view (after the admin decides)
   const loadStatus = useCallback(async () => {
@@ -192,22 +185,16 @@ export default function ProviderRegister({ navigation }) {
   const pickType = (t) => {
     if (!isVerified) return Alert.alert('Verification required', 'Your identity must be verified before you can choose what to host.');
     if (lockedType && lockedType.key !== t.key) return Alert.alert('One category only', `You already host as ${lockedType.label}. A host can only have one category.`);
-    if (lockedType && !t.multi) return Alert.alert('Already registered', `You already have a ${t.label} registration (${active.verification}).`);
+    if (lockedType) return Alert.alert('Already registered', `You already have a ${t.label} registration (${active.verification}).`);
     setCat(t.key);
   };
 
   const submitProperty = async () => {
     if (!isVerified) return Alert.alert('Verification required', 'Your identity must be verified first.');
     if (!cat) return Alert.alert('Choose what you want to host');
-    if (lockedType && (lockedType.key !== cat || !lockedType.multi)) return Alert.alert('One category only', `You already host as ${lockedType.label}. A host can only have one category.`);
+    if (lockedType) return Alert.alert('One category only', `You already host as ${lockedType.label}. A host can only have one category.`);
     if (!country) return Alert.alert('Set your country', 'Add your country in your profile first. Your listings must be in the same country.');
-    if (!f.business_name.trim()) return Alert.alert(cat === 'airbnb' ? 'Stay name required' : 'Business / host name required');
-    if (cat === 'airbnb') {
-      if (!ab.property_type) return Alert.alert('Choose the property type');
-      if (!ab.description.trim()) return Alert.alert('Describe your stay');
-      if (!(Number(ab.max_guests) > 0)) return Alert.alert('Enter the maximum number of guests');
-      if (!(Number(ab.price_per_night) > 0)) return Alert.alert('Enter the price per night');
-    }
+    if (!f.business_name.trim()) return Alert.alert('Business / host name required');
     if (cities.length && !f.city) return Alert.alert('Choose the city');
     if (f.lat == null) return Alert.alert('Select the region on the map', 'Use your location or pick it on the map.');
     if (regions.length && !f.region) return Alert.alert('Choose the region');
@@ -215,10 +202,6 @@ export default function ProviderRegister({ navigation }) {
     if (needs && (!f.registration_number.trim() || !f.tra_number.trim() || !tra || !doc)) return Alert.alert('TRA number, a photo of the TRA certificate, registration number and registration document are required for this type');
     if (type.docs === 'reg' && (!f.registration_number.trim() || !doc)) return Alert.alert('Business registration', 'A company needs its registration number and registration document.');
     setBusy(true);
-    const details = cat === 'airbnb' ? {
-      property_type: ab.property_type, description: ab.description.trim(), bedrooms: Number(ab.bedrooms) || 0, beds: Number(ab.beds) || 0,
-      bathrooms: Number(ab.bathrooms) || 0, max_guests: Number(ab.max_guests), price_per_night: Number(ab.price_per_night), house_rules: ab.house_rules.trim(),
-    } : null;
     // country is always the profile country, so every listing matches the host's country
     const contactPhone = normalizePhone(f.contact_phone);
     const { error } = await supabase.from('providers').insert({ ...f, business_name: f.business_name.trim(), country,
@@ -226,8 +209,7 @@ export default function ProviderRegister({ navigation }) {
       contact_whatsapp: sameWa ? contactPhone : normalizePhone(f.contact_whatsapp),
       user_id: session.user.id, category: cat,
       registration_document_url: needsReg ? doc : null, tra_number: needs ? f.tra_number.trim() : null, tra_image_path: needs ? tra : null,
-      registration_number: needsReg ? f.registration_number.trim() : null,
-      details });
+      registration_number: needsReg ? f.registration_number.trim() : null });
     setBusy(false);
     if (error) {
       if (error.code === '23505') {
@@ -341,31 +323,16 @@ export default function ProviderRegister({ navigation }) {
       )}
 
       <Text style={{ fontSize: 18, fontWeight: '800', marginTop: 12 }}>{lockedType ? 'Your host category' : 'What do you want to host?'}</Text>
-      {lockedType && <Muted>A host can only have one category.{lockedType.multi ? ' You can add as many Airbnb stays as you like.' : ''}</Muted>}
+      {lockedType && <Muted>A host can only have one category.</Muted>}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
         {visibleTypes.map((t) => {
           const found = existing.find((p) => p.category === t.key && p.verification !== 'rejected');
           return <View key={t.key} style={{ marginBottom: 6 }}><Chip label={found ? `${t.label} (${found.verification})` : t.label} active={cat === t.key} onPress={() => pickType(t)} /></View>;
         })}
       </View>
-      {type ? <Muted>{type.help}</Muted> : lockedType && !canAddMore ? <Muted>You already have your {lockedType.label} registration. Use the host tools above to manage it.</Muted> : lockedType ? <Muted>Tap Airbnb to add another stay.</Muted> : <Muted>Choose a type to continue.</Muted>}
+      {type ? <Muted>{type.help}</Muted> : lockedType ? <Muted>You already have your {lockedType.label} registration. Use the host tools above to manage it.</Muted> : <Muted>Choose a type to continue.</Muted>}
 
       {type && canAddMore && <>
-        <Text style={{ fontSize: 18, fontWeight: '800', marginTop: 16 }}>{cat === 'airbnb' ? (active ? 'Add another stay' : 'Your stay') : 'Your property'}</Text>
-        <Label>{cat === 'airbnb' ? 'Stay name' : 'Business / host name'}</Label><Input value={f.business_name} onChangeText={set('business_name')} />
-
-        {cat === 'airbnb' && <>
-          <Label>Property type</Label>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>{STAY_TYPES.map((s) => <View key={s} style={{ marginBottom: 6 }}><Chip label={s} active={ab.property_type === s} onPress={() => setA('property_type')(s)} /></View>)}</View>
-          <Label>Description</Label><Input multiline value={ab.description} onChangeText={setA('description')} placeholder="Describe the stay, the view, what guests will love" style={{ minHeight: 80, textAlignVertical: 'top' }} />
-          <Label>Maximum guests</Label><Input keyboardType="number-pad" value={ab.max_guests} onChangeText={(t) => setA('max_guests')(t.replace(/\D/g, ''))} />
-          <Label>Bedrooms</Label><Input keyboardType="number-pad" value={ab.bedrooms} onChangeText={(t) => setA('bedrooms')(t.replace(/\D/g, ''))} />
-          <Label>Beds</Label><Input keyboardType="number-pad" value={ab.beds} onChangeText={(t) => setA('beds')(t.replace(/\D/g, ''))} />
-          <Label>Bathrooms</Label><Input keyboardType="number-pad" value={ab.bathrooms} onChangeText={(t) => setA('bathrooms')(t.replace(/\D/g, ''))} />
-          <Label>Price per night</Label><Input keyboardType="decimal-pad" value={ab.price_per_night} onChangeText={(t) => setA('price_per_night')(t.replace(/[^0-9.]/g, ''))} />
-          <Label>House rules (optional)</Label><Input multiline value={ab.house_rules} onChangeText={setA('house_rules')} placeholder="Check-in time, quiet hours, pets, smoking" style={{ minHeight: 60, textAlignVertical: 'top' }} />
-        </>}
-
         {needsReg && <>
           <Label>Registration number</Label><Input value={f.registration_number} onChangeText={set('registration_number')} />
           {needs && <>

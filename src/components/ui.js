@@ -71,6 +71,8 @@ export const ListingCard = ({ item, onPress }) => {
     <View style={{ padding: 12 }}>
       <Text style={{ fontWeight: '700', fontSize: 16, color: C.text }}>{item.title}</Text>
       <Muted>{categoryLabel(item.category, item.accommodation_available)} · {item.region || item.country}</Muted>
+      {!!item.activity_names?.length && <Muted numberOfLines={2}>{`${item.category === 'hotel' ? 'Hotel' : item.category === 'resort' ? 'Resort' : item.category === 'campsite' ? 'Campsite' : 'Listing'} activities: ${item.activity_names.slice(0, 3).join(' · ')}`}</Muted>}
+      {!!item.facilities?.length && <Muted numberOfLines={2}>{`Facilities & amenities: ${item.facilities.slice(0, 3).join(' · ')}`}</Muted>}
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 6 }}>
         <Text>⭐ {Number(item.rating_avg || 0).toFixed(1)} ({item.rating_count})</Text>
         <Text style={{ fontWeight: '700', color: C.primary }}>{priceText(item.from_price, formatMoney)}</Text>

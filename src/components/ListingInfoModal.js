@@ -4,7 +4,7 @@ import { supabase } from '../lib/supabase';
 import { C } from '../lib/theme';
 import { Muted } from './ui';
 
-const STAYS = ['hotel', 'resort', 'campsite', 'airbnb'];
+const STAYS = ['hotel', 'resort', 'campsite'];
 
 export default function ListingInfoModal({ listing, onClose, formatMoney }) {
   const [info, setInfo] = useState(null);

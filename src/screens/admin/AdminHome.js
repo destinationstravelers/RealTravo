@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigation } from '@react-navigation/native';
-import { pickLocation } from '../../lib/pickBus';
 import CountryPicker from '../../components/CountryPicker';
 import { View, Text, FlatList, Alert, ScrollView, Linking, Image, Modal, TouchableOpacity } from 'react-native';
 import { supabase, PAGE_SIZE } from '../../lib/supabase';
@@ -14,9 +13,9 @@ import { canManageAdminPage, canViewAdminPage, fetchAdminAccess } from './adminA
 import AdminPayouts from './AdminPayouts';
 
 const SECTION_COMPONENTS = {
-  listings: AdminListings, providers: Providers, trips: TripRequests, vehicles: Vehicles,
+  listings: AdminListings, providers: Providers, trips: TripReports, vehicles: Vehicles,
   destinations: Destinations, payouts: PayoutMethods, countries: Countries, cities: Cities,
-  regions: Regions, airports: Airports, dropoffs: Dropoffs, host_ids: HostIds,
+  regions: Regions, dropoffs: Dropoffs, host_ids: HostIds,
   fees: Fees, host_balances: AdminPayouts, legal: LegalAdmin, settings: Settings,
 };
 
@@ -111,7 +110,7 @@ function Providers({ canManage }) {
   const act = async (p, ok) => {
     if (ok) { const { data: status, error: statusError } = await supabase.rpc('admin_provider_identity_status', { p_user: p.user_id }); if (statusError) return Alert.alert('Could not check host ID', statusError.message); if (status !== 'approved') return Alert.alert('Verify the host ID first', 'Approve the ID in the Host IDs page, then verify the business.'); }
     const { error } = await supabase.from('providers').update({ verification: ok ? 'approved' : 'rejected' }).eq('id', p.id);
-    if (!error && ok) await supabase.from('profiles').update({ role: 'provider', is_bnb_verified: ['airbnb', 'activity', 'event', 'guide'].includes(p.category) ? true : undefined }).eq('id', p.user_id);
+    if (!error && ok) await supabase.from('profiles').update({ role: 'provider', is_bnb_verified: ['activity', 'event', 'guide'].includes(p.category) ? true : undefined }).eq('id', p.user_id);
     if (error) Alert.alert('Error', error.message); load();
   };
   return <FlatList data={rows.slice(0, PAGE_SIZE)} keyExtractor={(i) => i.id} ListEmptyComponent={<Muted style={{ textAlign: 'center', margin: 30 }}>No pending providers</Muted>}
@@ -123,23 +122,17 @@ function Providers({ canManage }) {
       {canManage && <View style={{ flexDirection: 'row' }}><Btn style={{ flex: 1, margin: 2 }} title="Verify" onPress={() => act(p, true)} /><Btn style={{ flex: 1, margin: 2 }} kind="danger" title="Reject" onPress={() => act(p, false)} /></View>}</Card>} />;
 }
 
-function TripRequests({ canManage }) {
+function TripReports({ canManage }) {
   const { formatMoney } = useAuth();
-  const [rows, setRows] = useState([]); const [counter, setCounter] = useState({});
   const [noShows, setNoShows] = useState([]);
-  const [page, setPage] = useState(0); const [noShowPage, setNoShowPage] = useState(0);
+  const [noShowPage, setNoShowPage] = useState(0);
   const load = async () => {
-    const [requests, reports] = await Promise.all([
-      supabase.from('custom_trip_requests').select('*').eq('status', 'pending').is('host_listing_id', null).order('created_at').range(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE),
-      supabase.from('bookings').select('*, listings(title,category,providers(business_name))').eq('no_show_resolution', 'pending').order('no_show_reported_at').range(noShowPage * PAGE_SIZE, noShowPage * PAGE_SIZE + PAGE_SIZE),
-    ]);
-    if (requests.error) Alert.alert('Could not load trip requests', requests.error.message);
-    if (reports.error) Alert.alert('Could not load no-show reports', reports.error.message);
-    setRows(requests.data || []);
-    setNoShows(reports.data || []);
+    const { data: reports, error } = await supabase.from('bookings').select('*, listings(title,category,providers(business_name))')
+      .eq('no_show_resolution', 'pending').order('no_show_reported_at').range(noShowPage * PAGE_SIZE, noShowPage * PAGE_SIZE + PAGE_SIZE);
+    if (error) Alert.alert('Could not load no-show reports', error.message);
+    setNoShows(reports || []);
   };
-  useEffect(() => { load(); }, [page, noShowPage]);
-  const act = async (id, status) => { const { error } = await supabase.from('custom_trip_requests').update({ status, offered_price: status === 'countered' ? Number(counter[id]) : undefined }).eq('id', id); if (error) Alert.alert('Could not update request', error.message); else load(); };
+  useEffect(() => { load(); }, [noShowPage]);
   const resolveNoShow = (booking, resolution) => {
     const refund = resolution === 'refund_guest';
     Alert.alert(
@@ -164,7 +157,7 @@ function TripRequests({ canManage }) {
     );
   };
   return <ScrollView>
-    <Text style={{ fontSize: 18, fontWeight: '800', margin: 12 }}>Activity and guided-trip no-shows</Text>
+    <Text style={{ fontSize: 18, fontWeight: '800', margin: 12 }}>Activity and trip/tour no-shows</Text>
     {noShows.length === 0 && <Muted style={{ marginHorizontal: 12, marginBottom: 8 }}>No no-show reports awaiting review.</Muted>}
     {noShows.slice(0, PAGE_SIZE).map((b) => <Card key={b.id}>
       <Text style={{ fontWeight: '800' }}>{b.listings?.title || 'Activity booking'} · {b.listings?.category}</Text>
@@ -177,11 +170,6 @@ function TripRequests({ canManage }) {
       </View>}
     </Card>)}
     <Pager page={noShowPage} setPage={setNoShowPage} hasMore={noShows.length > PAGE_SIZE} />
-    <Text style={{ fontSize: 18, fontWeight: '800', margin: 12 }}>Custom trip requests</Text>
-    {rows.slice(0, PAGE_SIZE).map(r => <Card key={r.id}><Text style={{ fontWeight: '700' }}>{r.is_company ? '🏢' : '👤'} {r.people} people · {r.days} days</Text><Muted>{(r.activities || []).join(', ')} · offer {r.offered_price == null ? '-' : formatMoney(r.offered_price)}</Muted><Text>{r.note}</Text>
-    {canManage && <><Input placeholder="Counter offer USD" keyboardType="decimal-pad" value={counter[r.id] || ''} onChangeText={(v) => setCounter({ ...counter, [r.id]: v })} />
-    <View style={{ flexDirection: 'row' }}><Btn style={{ flex: 1, margin: 2 }} title="Accept" onPress={() => act(r.id, 'accepted')} /><Btn style={{ flex: 1, margin: 2 }} kind="ghost" title="Counter" onPress={() => act(r.id, 'countered')} /><Btn style={{ flex: 1, margin: 2 }} kind="danger" title="Reject" onPress={() => act(r.id, 'rejected')} /></View></>}</Card>)}
-    <Pager page={page} setPage={setPage} hasMore={rows.length > PAGE_SIZE} />
   </ScrollView>;
 }
 
@@ -294,45 +282,6 @@ function Regions({ canManage }) {
       <Btn style={{ flex: 1, margin: 2 }} kind="ghost" title={r.active ? 'Hide' : 'Show'} onPress={async () => { await supabase.from('country_divisions').update({ active: !r.active }).eq('id', r.id); load(); }} />
       <Btn style={{ flex: 1, margin: 2 }} kind="danger" title="Delete" onPress={async () => { await supabase.from('country_divisions').delete().eq('id', r.id); load(); }} /></View>}</Card>)}
     <Pager page={page} setPage={setPage} hasMore={rows.length > PAGE_SIZE} /></ScrollView>;
-}
-
-// Airports grouped by country and city. Admin adds, edits, hides or deletes.
-function Airports({ canManage }) {
-  const nav = useNavigation(); const empty = { name: '', code: '', city: '', region: '', country: '' };
-  const [rows, setRows] = useState([]); const [n, setN] = useState(empty); const [pt, setPt] = useState(null); const [editId, setEditId] = useState(null); const [q, setQ] = useState(''); const [page, setPage] = useState(0);
-  const load = () => supabase.from('airports').select('*').order('country').order('city').order('name').then(({ data }) => setRows(data || []));
-  useEffect(() => { load(); }, []);
-  useEffect(() => { setPage(0); }, [q]);
-  const save = async () => {
-    if (!n.name || !n.country || !n.city || !pt) return Alert.alert('Name, country, city and map location are required');
-    const row = { name: n.name.trim(), code: n.code.toUpperCase() || null, city: n.city.trim(), region: n.region.trim() || null, country: n.country, lat: pt.lat, lng: pt.lng };
-    const { error } = editId ? await supabase.from('airports').update(row).eq('id', editId) : await supabase.from('airports').insert(row);
-    if (error) Alert.alert('Error', error.message); else { setN({ ...empty, country: n.country }); setPt(null); setEditId(null); } load();
-  };
-  const s = q.trim().toLowerCase();
-  const shown = rows.filter((a) => !s || `${a.name} ${a.code || ''} ${a.city || ''} ${a.country}`.toLowerCase().includes(s));
-  const groups = {}; shown.forEach((a) => { const k = `${a.country}|${a.city || 'Other'}`; (groups[k] = groups[k] || []).push(a); });
-  return <ScrollView keyboardShouldPersistTaps="handled">{canManage && <View style={{ padding: 12 }}><Label>{editId ? 'Edit airport' : 'Add airport (guests are picked up from these)'}</Label>
-    <Label>Country</Label><CountryPicker value={n.country} onChange={(v) => setN({ ...n, country: v })} />
-    <Input placeholder="City" value={n.city} onChangeText={(v) => setN({ ...n, city: v })} />
-    <Input placeholder="Region / county (optional)" value={n.region} onChangeText={(v) => setN({ ...n, region: v })} />
-    <Input placeholder="Airport name" value={n.name} onChangeText={(v) => setN({ ...n, name: v })} />
-    <Input placeholder="Code (JRO)" autoCapitalize="characters" value={n.code} onChangeText={(v) => setN({ ...n, code: v })} />
-    <Btn kind="ghost" title={pt ? `📍 ${pt.lat.toFixed(4)}, ${pt.lng.toFixed(4)}` : '🗺️ Pick location on map'} onPress={async () => { const r = await pickLocation(nav, 'Airport location'); if (r) setPt(r); }} />
-    <Btn title={editId ? 'Save changes' : 'Add airport'} onPress={save} />
-    {editId && <Btn kind="ghost" title="Cancel edit" onPress={() => { setEditId(null); setN(empty); setPt(null); }} />}
-    </View>}
-    <View style={{ paddingHorizontal: 12 }}><Input placeholder="🔍 Search airports" value={q} onChangeText={setQ} /></View>
-    {Object.entries(groups).slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map(([k, list]) => { const [ctry, city] = k.split('|'); return <View key={k}>
-      <Text style={{ fontWeight: '800', marginHorizontal: 12, marginTop: 8 }}>📍 {city}, {ctry}</Text>
-      {list.map((a) => <Card key={a.id}><Text style={{ fontWeight: '700' }}>{a.code ? `${a.code} · ` : ''}{a.name}</Text><Muted>{a.region ? `${a.region} · ` : ''}{a.lat?.toFixed?.(3)}, {a.lng?.toFixed?.(3)}{a.active ? '' : ' · hidden'}</Muted>
-        {canManage && <View style={{ flexDirection: 'row' }}>
-          <Btn style={{ flex: 1, margin: 2 }} kind="ghost" title="Edit" onPress={() => { setEditId(a.id); setN({ name: a.name, code: a.code || '', city: a.city || '', region: a.region || '', country: a.country }); setPt({ lat: a.lat, lng: a.lng }); }} />
-          <Btn style={{ flex: 1, margin: 2 }} kind="ghost" title={a.active ? 'Hide' : 'Show'} onPress={async () => { await supabase.from('airports').update({ active: !a.active }).eq('id', a.id); load(); }} />
-          <Btn style={{ flex: 1, margin: 2 }} kind="danger" title="Delete" onPress={async () => { await supabase.from('airports').delete().eq('id', a.id); load(); }} /></View>}</Card>)}
-    </View>; })}
-    <Pager page={page} setPage={setPage} hasMore={(page + 1) * PAGE_SIZE < Object.keys(groups).length} />
-  </ScrollView>;
 }
 
 function HostIds({ canManage }) {

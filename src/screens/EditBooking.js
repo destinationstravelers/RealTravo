@@ -16,8 +16,8 @@ import { C } from '../lib/theme';
 
 const GAP = 30;
 const GROUPS = {
-  all: { label: '🌍 All', cats: ['hotel', 'campsite', 'airbnb', 'activity', 'event', 'guide'] },
-  stay: { label: '🛏️ Stay', cats: ['hotel', 'campsite', 'airbnb'] },
+  all: { label: '🌍 All', cats: ['hotel', 'resort', 'campsite', 'activity', 'event', 'guide'] },
+  stay: { label: '🛏️ Stay', cats: ['hotel', 'resort', 'campsite'] },
   activities: { label: '🎯 Activities & events', cats: ['activity', 'guide', 'event'] },
 };
 

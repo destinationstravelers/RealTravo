@@ -47,10 +47,10 @@ Deno.serve(async (req) => {
       return fail('Invalid request body');
     }
     const {
-      purpose, bookingId, packageId, transferId, listingId,
+      purpose, bookingId, packageId, listingId,
       paymentMethod = 'card', useBalance = false,
     } = input;
-    console.log('init-payment request', { purpose, paymentMethod, useBalance, bookingId, packageId, transferId, listingId });
+    console.log('init-payment request', { purpose, paymentMethod, useBalance, bookingId, packageId, listingId });
 
     const { data: settings } = await admin.from('app_settings').select('*').eq('id', 1).maybeSingle();
     const { data: profile } = await admin.from('profiles').select('country').eq('id', user.id).maybeSingle();
@@ -119,12 +119,6 @@ Deno.serve(async (req) => {
       console.log('init-payment package', { bookings: (bs || []).length, transfer_price: pkg.transfer_price, amount });
       await admin.from('trip_packages').update({ total: amount }).eq('id', packageId);
 
-    } else if (purpose === 'transfer') {
-      const { data: t } = await admin
-        .from('airport_transfers').select('*').eq('id', transferId).eq('user_id', user.id).maybeSingle();
-      if (!t) return fail('Transfer not found for this user', 400, { transferId });
-      amount = Number(t.price);
-
     } else if (purpose === 'subscription') {
       amount = Number(settings?.subscription_price);
 
@@ -161,7 +155,7 @@ Deno.serve(async (req) => {
       reference,
       callback_url: 'travelapp://paid',
       channels: [paymentMethod === 'mpesa' ? 'mobile_money' : 'card'],
-      metadata: { purpose, bookingId, packageId, transferId, listingId, user_id: user.id },
+      metadata: { purpose, bookingId, packageId, listingId, user_id: user.id },
     };
     if (subaccount) {
       body.subaccount = subaccount;

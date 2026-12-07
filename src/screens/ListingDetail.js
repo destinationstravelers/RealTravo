@@ -15,10 +15,10 @@ import { tr } from '../i18n';
 import { C } from '../lib/theme';
 
 const W = Dimensions.get('window').width;
-const BAR_KINDS = { hotel: ['room'], resort: ['room'], airbnb: ['room'], campsite: ['entrance'], attraction: ['entrance', 'ticket', 'activity'], activity: ['entrance', 'activity', 'ticket'], event: ['ticket'], guide: ['guide'] };
+const BAR_KINDS = { hotel: ['room'], resort: ['room'], campsite: ['entrance'], attraction: ['entrance', 'ticket', 'activity'], activity: ['entrance', 'activity', 'ticket'], event: ['ticket'], guide: ['guide'] };
 const PER = { per_night: '/ night', per_person: '/ person', per_group: '/ group', per_day: '/ day' };
-const CAT_LABEL = { hotel: '🏨 Hotel', resort: '🌴 Resort', campsite: '⛺ Campsite', attraction: '📷 Attraction', airbnb: '🏡 Airbnb · Accommodation', activity: '🎯 Activity', guide: '🧭 Guide', event: '🎟️ Event' };
-const ROOM_CATS = ['hotel', 'resort', 'campsite', 'airbnb'];
+const CAT_LABEL = { hotel: '🏨 Hotel', resort: '🌴 Resort', campsite: '⛺ Campsite', attraction: '📷 Attraction', activity: '🎯 Activity', guide: '🧭 Trips & tours', event: '🎟️ Event' };
+const ROOM_CATS = ['hotel', 'resort', 'campsite'];
 
 function ListingVideo({ uri }) {
   const player = useVideoPlayer(uri);
@@ -179,16 +179,12 @@ export default function ListingDetail({ route, navigation }) {
           <Btn kind="ghost" title={`View ${CAT_LABEL[venue.category] || venue.category}`} onPress={() => navigation.navigate('ListingDetail', { id: venue.id })} />
         </Card>}
 
-        {/* rooms for hotels, resorts and Airbnbs */}
-        {!selectedPrice && l.category === 'airbnb' && l.rooms_count != null && <Card>
-          <Text style={{ fontWeight: '800' }}>Rooms in this accommodation</Text>
-          <Text style={{ color: C.primary, fontSize: 18, fontWeight: '800', marginTop: 4 }}>{l.rooms_count}</Text>
-        </Card>}
+        {/* Room and accommodation options */}
         {rooms.length > 0 && <View>
-          <H>Accommodation types</H>
+          <H>{`${CAT_LABEL[l.category] || 'Listing'} accommodation`}</H>
           {rooms.map((p) => (
             <Card key={p.id} style={{ flexDirection: 'row', alignItems: 'center' }}>
-              {(p.photo_urls?.[0] || p.photo_url) && <Img uri={p.photo_urls?.[0] || p.photo_url} category="airbnb" style={{ width: 52, height: 52, borderRadius: 10 }} />}
+              {(p.photo_urls?.[0] || p.photo_url) && <Img uri={p.photo_urls?.[0] || p.photo_url} category={l.category} style={{ width: 52, height: 52, borderRadius: 10 }} />}
               <View style={{ flex: 1, marginLeft: 10 }}>
                 <Text style={{ fontWeight: '800', fontSize: 15 }}>{p.label && p.label !== 'room' ? p.label : 'Room'}</Text>
                 <Muted>{p.max_guests || 1} guests per room · {p.is_available === false ? 'Not available' : `${p.available_units ?? 'Unlimited'} rooms available`}</Muted>
@@ -197,11 +193,6 @@ export default function ListingDetail({ route, navigation }) {
               <Btn kind="ghost" title={p.is_available === false ? 'Unavailable' : 'Details'} disabled={p.is_available === false} onPress={() => navigation.push('ListingDetail', { id: l.id, priceId: p.id })} />
             </Card>))}
         </View>}
-
-        {(venue?.facilities?.length || l.facilities?.length) > 0 && <Card><Text style={{ fontWeight: '800', marginBottom: 8 }}>{venue || selectedPrice ? 'Venue amenities' : 'Amenities'}</Text>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>{(venue?.facilities?.length ? venue.facilities : l.facilities).map((a) => (
-            <View key={a} style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: '#E3EDE8', borderRadius: 16, paddingHorizontal: 10, paddingVertical: 5, margin: 3 }}>
-              <Ionicons name="checkmark-circle" size={15} color={C.primary} /><Text style={{ marginLeft: 4 }}>{a}</Text></View>))}</View></Card>}
 
         {scheduleCard}
         {['guide', 'activity'].includes(l.category) && (l.meeting_point || l.pickup_from_guest_location) && <Card>
@@ -227,8 +218,10 @@ export default function ListingDetail({ route, navigation }) {
           {plain.map((p) => <View key={p.id} style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 4 }}>
             <Text style={{ flex: 1 }}>{p.label} · {audienceLabel(p.audience)} · {p.unit.replace('_', ' ')}{p.is_available === false ? ' · unavailable' : ''}</Text><Text style={{ fontWeight: '700' }}>{Number(p.price) === 0 ? 'Free' : formatMoney(p.price)}</Text></View>)}</Card>}
 
-        {!selectedPrice && ['facility', 'activity'].map((k) => { const items = extras.filter((p) => p.kind === k); if (!items.length) return null;
-          return (<View key={k}><H>{k === 'facility' ? 'Facilities' : 'Activities'}</H>
+        {!selectedPrice && ['activity', 'facility'].map((k) => { const items = extras.filter((p) => p.kind === k); if (!items.length) return null;
+          const venueType = l.category === 'hotel' ? 'Hotel' : l.category === 'resort' ? 'Resort' : l.category === 'campsite' ? 'Campsite' : '';
+          const sectionTitle = k === 'activity' ? `${venueType ? `${venueType} ` : ''}Activities` : `${venueType ? `${venueType} ` : ''}Facilities & amenities`;
+          return (<View key={k}><H>{sectionTitle}</H>
             {items.map((p) => (
               <Card key={p.id} style={{ padding: 0, overflow: 'hidden' }}>
                 <ScrollView horizontal pagingEnabled showsHorizontalScrollIndicator={false}>

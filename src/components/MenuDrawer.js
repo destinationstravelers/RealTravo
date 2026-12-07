@@ -70,12 +70,7 @@ export function MenuProvider({ navRef, children }) {
                 <Item icon="notifications-outline" label="Notifications" onPress={() => go('Notifications', undefined, 'notifications')} />
               </Group>
               <Group title="Browse by category">
-                {CATS.map((c) => <Item key={c.key} icon={c.icon} label={tr(c.key)} onPress={() => tab('Explore', { cat: c.key })} />)}
-              </Group>
-              <Group title="Travel services">
-                <Item icon="car-outline" label={tr('transfer')} onPress={() => go('AirportTransfer', undefined, 'book')} />
-                <Item icon="briefcase-outline" label="Trip builder" onPress={() => go('TripBuilder', undefined, 'book')} />
-                <Item icon="people-outline" label={tr('custom')} onPress={() => go('CustomTrip', undefined, 'book')} />
+                {CATS.map((c) => <Item key={c.key} icon={c.icon} label={c.label || tr(c.key)} onPress={() => tab('Explore', { cat: c.key })} />)}
               </Group>
               {isProvider && <Group title="Hosting">
                 <Item icon="business-outline" label="Host dashboard" onPress={() => tab('Host')} />

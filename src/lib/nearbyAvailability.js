@@ -45,7 +45,7 @@ export async function nearbyAvailableListings({ listing, categories, date, guest
         .filter((item) => metadataById.has(item.id))
         .map((item) => ({ ...item, ...metadataById.get(item.id) }));
       const eligible = candidates.filter((item) => {
-        const isStay = item.category !== 'attraction' && (['hotel', 'resort', 'campsite', 'airbnb'].includes(item.category) || item.accommodation_available);
+        const isStay = item.category !== 'attraction' && (['hotel', 'resort', 'campsite'].includes(item.category) || item.accommodation_available);
         if (group === 'stay' && !isStay) return false;
         if (group === 'facilities' && !facilityListingIds.has(item.id)) return false;
 

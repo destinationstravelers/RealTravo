@@ -14,21 +14,19 @@ import { nearbyAvailableListings } from '../lib/nearbyAvailability';
 import { pickLocation } from '../lib/pickBus';
 import Img from '../components/Img';
 
-// Last step (also reachable from My Trips): stopovers, stays, activities and events.
+// Last step (also reachable from My Trips): accommodation, activities and events.
 // No pickup here: pickup, drop-off and return belong to the main booking only.
 const GROUPS = {
-  all: { label: '🌍 All', cats: ['hotel', 'resort', 'campsite', 'attraction', 'airbnb', 'activity', 'event', 'guide'] },
-  stopover: { label: '🛑 Stopover', cats: ['activity', 'campsite'] },
-  stay: { label: '🛏️ Stays & accommodation', cats: ['hotel', 'resort', 'campsite', 'airbnb'] },
-  facilities: { label: '🏕️ Facilities', cats: ['hotel', 'resort', 'campsite', 'attraction', 'activity'] },
+  all: { label: '🌍 All', cats: ['hotel', 'resort', 'campsite', 'activity', 'event', 'guide'] },
+  stay: { label: '🛏️ Stays & accommodation', cats: ['hotel', 'resort', 'campsite'] },
+  facilities: { label: '🏕️ Facilities', cats: ['hotel', 'resort', 'campsite', 'activity'] },
   activities: { label: '🎯 Activities', cats: ['activity', 'guide', 'event'] },
-  attraction: { label: '📷 Attractions', cats: ['attraction'] },
 };
 const GAP = 30; // minutes between add-ons
 const PAGE_SIZE = 8;
 const CAT_BADGE = {
-  hotel: '🏨 Hotel', resort: '🌴 Resort', campsite: '🏕️ Campsite',   attraction: '🎯 Attraction', airbnb: '🏠 Airbnb · Accommodation',
-  activity: '🎯 Activity', guide: '🧭 Guide', event: '🎟️ Event',
+  hotel: '🏨 Hotel', resort: '🌴 Resort', campsite: '🏕️ Campsite',
+  activity: '🎯 Activity', guide: '🧭 Trips & tours', event: '🎟️ Event',
 };
 
 export default function AddOns({ route, navigation }) {

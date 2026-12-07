@@ -18,8 +18,8 @@ import { isValidContactPhone } from '../lib/phone';
 import { C } from '../lib/theme';
 import { audienceLabel } from '../lib/categories';
 
-const CATEGORY_ICON = { hotel: 'bed', campsite: 'bonfire', attraction: 'camera', airbnb: 'home', event: 'ticket', transfer: 'car', guide: 'compass' };
-const CATEGORY_LABEL = { airbnb: 'Airbnb · Accommodation' };
+const CATEGORY_ICON = { hotel: 'bed', resort: 'sunny', campsite: 'bonfire', attraction: 'camera', event: 'ticket', guide: 'compass' };
+const CATEGORY_LABEL = { guide: 'Trips & tours' };
 const cap = (t) => (t ? String(t).charAt(0).toUpperCase() + String(t).slice(1) : '');
 
 // Bookings that start within 12 hours are marked urgent automatically.
@@ -493,7 +493,7 @@ export default function BookingScreen({ route, navigation }) {
             </View>
           )}
 
-          <Muted style={{ textAlign: 'center', marginTop: 6 }}>Next you can add stopovers, stays and activities, then pay now or pay later.</Muted>
+          <Muted style={{ textAlign: 'center', marginTop: 6 }}>Next you can add accommodation, activities and events, then pay now or pay later.</Muted>
         </View>
       </ScrollView>
 

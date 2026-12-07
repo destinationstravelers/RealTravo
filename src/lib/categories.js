@@ -1,21 +1,16 @@
 export const CATS = [
-  { key: 'hotel', icon: 'bed-outline', color: '#2F6FDE' },
-  { key: 'resort', icon: 'sunny-outline', color: '#E8890C' },
-  { key: 'campsite', icon: 'bonfire-outline', color: '#2E9E5B' },
-  { key: 'attraction', icon: 'camera-outline', color: '#8E44AD' },
-  { key: 'activity', icon: 'bicycle-outline', color: '#0E9AA7' },
-  { key: 'accommodation', icon: 'home-outline', color: '#E0455C' },
+  { key: 'hotel', label: 'Hotel activities', icon: 'bed-outline', color: '#2F6FDE' },
+  { key: 'resort', label: 'Resort activities', icon: 'sunny-outline', color: '#E8890C' },
+  { key: 'campsite', label: 'Campsite activities', icon: 'bonfire-outline', color: '#2E9E5B' },
   { key: 'guide', icon: 'compass-outline', color: '#0E9AA7' },
 ];
 export const catColor = (k) => CATS.find((c) => c.key === k)?.color || '#1B4432';
 export const catIcon = (k) => CATS.find((c) => c.key === k)?.icon || 'apps-outline';
 export const categoryLabel = (category, accommodationAvailable = false) => {
-  if (category === 'airbnb' || category === 'accommodation') return 'Airbnb · Accommodation';
-  if (category === 'resort') return 'Resort';
-  if (category === 'attraction') return 'Attraction';
-  if (category === 'activity') return 'Activity';
-  if (accommodationAvailable) return `${category ? category[0].toUpperCase() + category.slice(1) : 'Place'} · Accommodation`;
-  return category ? category[0].toUpperCase() + category.slice(1) : '';
+  if (category === 'activity') return 'Activities';
+  const label = category ? category[0].toUpperCase() + category.slice(1) : 'Place';
+  if (accommodationAvailable) return `${label} · Accommodation`;
+  return label;
 };
 export const audienceLabel = (audience) => ({
   adult: 'Adult',

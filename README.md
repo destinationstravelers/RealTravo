@@ -64,7 +64,7 @@ Pending bookings create an in-app notification and queue an email telling the gu
 `supabase functions deploy send-emails --no-verify-jwt`, then set the Supabase secrets `RESEND_API_KEY`, `EMAIL_FROM` (a verified Resend sender),
 and `EMAIL_CRON_SECRET`. Schedule a POST to `/functions/v1/send-emails` every 5 minutes with
 `Authorization: Bearer <EMAIL_CRON_SECRET>`. Run `supabase/app-update-9.sql` in the SQL Editor to enable the queue and booking notification trigger.
-Run `supabase/app-update-19.sql` after the earlier app updates to queue guest/host email and in-app notices for booking payment and decisions, and for listing, business, and host identity review outcomes. Deploy the updated `paystack-webhook` and `send-emails` functions for those notifications and payment confirmations to work. Phone verification and SMS delivery are not configured in this update.
+Run `supabase/app-update-19.sql` after the earlier app updates to queue guest/host email and in-app notices for booking payment, decisions and cancellations, and for listing, business, and host identity review outcomes. Run `supabase/app-update-24.sql` to notify hosts and relevant admins by email when host ID verification, provider registration, or a listing is submitted, and to notify hosts when a new booking arrives. Deploy the updated `paystack-webhook` and `send-emails` functions for these notifications and payment confirmations to work. Phone verification and SMS delivery are not configured in this update.
 
 ## Version 5
 Terms & privacy are managed in Admin -> Legal (realtravo.com page address and/or pasted text). Users must tick the box to sign in or create an account,

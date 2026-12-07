@@ -15,9 +15,11 @@ import { tr } from '../i18n';
 import { C } from '../lib/theme';
 
 const RECENT = 'recent_searches';
-const PER_ROW = 5;
+const PER_ROW = 4;
+const ACTIVITY_CATEGORIES = ['activity', 'guide', 'event'];
+const PLACE_CATEGORIES = ['hotel', 'resort', 'campsite'];
 
-// Round category button: 5 fit per row (each takes an equal share of the width)
+// Round category button, sized to keep four categories aligned in one row.
 const CategoryItem = ({ c, active, onPress }) => {
   const col = c.color;
   return (
@@ -31,28 +33,10 @@ const CategoryItem = ({ c, active, onPress }) => {
       }}>
         <Ionicons name={c.icon} size={24} color={active ? '#fff' : col} />
       </View>
-      <Text numberOfLines={1} style={{ marginTop: 5, fontSize: 11, fontWeight: '800', color: active ? col : C.text, textAlign: 'center' }}>{tr(c.key)}</Text>
+      <Text numberOfLines={1} style={{ marginTop: 5, fontSize: 11, fontWeight: '800', color: active ? col : C.text, textAlign: 'center' }}>{c.label || tr(c.key)}</Text>
     </TouchableOpacity>
   );
 };
-
-// Wide service card: two of these fill the full row
-const ServiceCard = ({ icon, title, subtitle, color, onPress }) => (
-  <TouchableOpacity onPress={onPress} activeOpacity={0.88} style={{
-    flex: 1, flexDirection: 'row', alignItems: 'center', backgroundColor: color, borderRadius: 18,
-    paddingVertical: 14, paddingHorizontal: 14,
-    shadowColor: color, shadowOpacity: 0.3, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 4,
-  }}>
-    <View style={{ width: 40, height: 40, borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.22)', alignItems: 'center', justifyContent: 'center' }}>
-      <Ionicons name={icon} size={22} color="#fff" />
-    </View>
-    <View style={{ flex: 1, marginLeft: 10 }}>
-      <Text numberOfLines={1} style={{ color: '#fff', fontWeight: '800', fontSize: 14 }}>{title}</Text>
-      {subtitle ? <Text numberOfLines={1} style={{ color: 'rgba(255,255,255,0.85)', fontSize: 11, marginTop: 1 }}>{subtitle}</Text> : null}
-    </View>
-    <Ionicons name="chevron-forward" size={18} color="rgba(255,255,255,0.9)" />
-  </TouchableOpacity>
-);
 
 // split CATS into rows of PER_ROW (last row padded so items stay aligned)
 const catRows = (() => {
@@ -67,6 +51,7 @@ const catRows = (() => {
 export default function Explore({ navigation, route, onInitialLoadComplete }) {
   const { ensureLogin, profile } = useAuth();
   const [text, setText] = useState(''); const [q, setQ] = useState(''); const [cat, setCat] = useState(null);
+  const [viewMode, setViewMode] = useState('activities');
   const [rows, setRows] = useState([]); const [page, setPage] = useState(0);
   const [hasMore, setHasMore] = useState(false); const [loading, setLoading] = useState(true);
   const [listError, setListError] = useState('');
@@ -76,7 +61,17 @@ export default function Explore({ navigation, route, onInitialLoadComplete }) {
   const [locTick, setLocTick] = useState(0);
   const initialLoadReported = useRef(false);
   useEffect(() => on('location-granted', () => setLocTick((t) => t + 1)), []);
-  useEffect(() => { if (route?.params?.cat !== undefined) setCat(route.params.cat); }, [route?.params?.cat]); // menu shortcuts
+  useEffect(() => {
+    if (route?.params?.cat === undefined) return;
+    const requestedCategory = route.params.cat;
+    if (requestedCategory && CATS.some((c) => c.key === requestedCategory)) {
+      setCat(requestedCategory);
+      setViewMode('activities');
+    } else {
+      setCat(null);
+      setViewMode('activities');
+    }
+  }, [route?.params?.cat]);
 
   // ---------- top rated (all categories) near the user's location, else in the user's country ----------
   useEffect(() => { let active = true;
@@ -125,18 +120,28 @@ export default function Explore({ navigation, route, onInitialLoadComplete }) {
   }, [onInitialLoadComplete]);
 
   // ---------- search suggestions ----------
-  useEffect(() => { if (!focus) return;
+  useEffect(() => {
+    if (!focus) return undefined;
+    let active = true;
     AsyncStorage.getItem(RECENT).then((v) => setRecent(v ? JSON.parse(v) : []));
     supabase.rpc('popular_searches', { lim: 6 }).then(({ data }) => setPopular((data || []).map((x) => x.term)));
     supabase.rpc('popular_locations', { lim: 8 }).then(({ data }) => setLocs((data || []).map((x) => x.label)));
-    supabase.from('listing_cards').select('id,title,category,region').order('rating_avg', { ascending: false }).limit(5).then(({ data }) => setPlaces(data || []));
-  }, [focus]);
+    supabase.from('listing_cards').select('id,title,category,region')
+      .in('category', viewMode === 'activities' ? ACTIVITY_CATEGORIES : PLACE_CATEGORIES)
+      .order('rating_avg', { ascending: false }).limit(5).then(({ data }) => { if (active) setPlaces(data || []); });
+    return () => { active = false; };
+  }, [focus, viewMode]);
   useEffect(() => {
     const t = text.trim();
     if (t.length < 2) return setSugg([]);
-    const h = setTimeout(async () => { const { data } = await supabase.rpc('search_suggestions', { q: t, lim: 10 }); setSugg(data || []); }, 200);
-    return () => clearTimeout(h);
-  }, [text]);
+    const categories = cat ? [cat] : viewMode === 'activities' ? ACTIVITY_CATEGORIES : PLACE_CATEGORIES;
+    let active = true;
+    const h = setTimeout(async () => {
+      const { data } = await supabase.rpc('search_suggestions', { q: t, lim: 10 });
+      if (active) setSugg((data || []).filter((item) => item.kind !== 'listing' || categories.includes(item.category)));
+    }, 200);
+    return () => { active = false; clearTimeout(h); };
+  }, [text, cat, viewMode]);
 
   const addRecent = async (t) => {
     const term = t.trim(); if (term.length < 2) return;
@@ -156,11 +161,8 @@ export default function Explore({ navigation, route, onInitialLoadComplete }) {
     setListError('');
     let query = supabase.from('listing_cards').select('*').order('is_prioritized', { ascending: false }).order('rating_avg', { ascending: false })
       .range(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE);
-    if (cat === 'accommodation') query = query.or('category.eq.airbnb,accommodation_available.eq.true').neq('category', 'attraction');
-    else if (cat === 'activity') query = query.eq('category', 'activity');
-    else if (cat === 'hotel') query = query.eq('category', 'hotel');
-    else if (cat === 'campsite') query = query.eq('category', 'campsite');
-    else if (cat) query = query.eq('category', cat);
+    if (cat) query = query.eq('category', cat);
+    else query = query.in('category', viewMode === 'activities' ? ACTIVITY_CATEGORIES : PLACE_CATEGORIES);
     if (q.trim()) { const t = q.trim().replace(/[,()%]/g, ' '); query = query.or(`title.ilike.%${t}%,region.ilike.%${t}%,country.ilike.%${t}%,location_name.ilike.%${t}%`); }
     try {
       const { data, error } = await query;
@@ -172,11 +174,10 @@ export default function Explore({ navigation, route, onInitialLoadComplete }) {
     } finally {
       setLoading(false);
     }
-  }, [q, cat, page]);
+  }, [q, cat, page, viewMode]);
   useEffect(() => { load(); }, [load]);
-  useEffect(() => setPage(0), [q, cat]);
+  useEffect(() => setPage(0), [q, cat, viewMode]);
 
-  const go = (screen) => { if (ensureLogin(navigation, 'book')) navigation.navigate(screen); };
   const onScroll = (e) => { const down = e.nativeEvent.contentOffset.y > 70; setScrolled((s) => (s === down ? s : down)); };
 
   const Row = ({ icon, label, sub, onPress }) => (
@@ -199,11 +200,11 @@ export default function Explore({ navigation, route, onInitialLoadComplete }) {
           {recent.map((t) => <Row key={t} icon="time-outline" label={t} onPress={() => pickTerm(t)} />)}</Section>}
         {popular.length > 0 && <Section title="Most searched">{popular.map((t) => <Row key={t} icon="trending-up-outline" label={t} onPress={() => pickTerm(t)} />)}</Section>}
         {locs.length > 0 && <Section title="Locations">{locs.map((t) => <Row key={t} icon="location-outline" label={t} onPress={() => pickTerm(t)} />)}</Section>}
-        {places.length > 0 && <Section title="Places">{places.map((p) => <Row key={p.id} icon={catIcon(p.category)} label={p.title} sub={p.region} onPress={() => pickListing(p.id, p.title)} />)}</Section>}
+        {places.length > 0 && <Section title={viewMode === 'activities' ? 'Activities' : 'Places'}>{places.map((p) => <Row key={p.id} icon={catIcon(p.category)} label={p.title} sub={p.region} onPress={() => pickListing(p.id, p.title)} />)}</Section>}
       </>) : (<>
         {sugg.some((s) => s.kind !== 'listing') && <Section title="Locations">
           {sugg.filter((s) => s.kind !== 'listing').map((s, i) => <Row key={i} icon={s.kind === 'destination' ? 'earth-outline' : 'location-outline'} label={s.label} onPress={() => pickTerm(s.label)} />)}</Section>}
-        {sugg.some((s) => s.kind === 'listing') && <Section title="Places">
+        {sugg.some((s) => s.kind === 'listing') && <Section title={viewMode === 'activities' ? 'Activities' : 'Places'}>
           {sugg.filter((s) => s.kind === 'listing').map((s, i) => <Row key={i} icon={catIcon(s.category)} label={s.label} sub={s.category ? tr(s.category) : ''} onPress={() => pickListing(s.listing_id, s.label)} />)}</Section>}
         {sugg.length === 0 && <Muted style={{ textAlign: 'center', margin: 20 }}>No suggestions — press search to look for “{text}”.</Muted>}
       </>)}
@@ -227,33 +228,32 @@ export default function Explore({ navigation, route, onInitialLoadComplete }) {
       <View style={{ flexDirection: 'row', paddingHorizontal: 12 }}><SkeletonMini /><SkeletonMini /></View>
     </View>);
   const suffix = where ? ` ${where}` : '';
+  const selectCategory = (key) => {
+    if (cat === key) {
+      setCat(null);
+      setViewMode('activities');
+      return;
+    }
+    setCat(key);
+    setViewMode('activities');
+  };
+  const selectViewMode = (mode) => {
+    setCat(null);
+    setViewMode(mode);
+  };
   const rails = () => {
     if (q) return null;
-    if (cat === 'accommodation') return null;
-    if (top === null) return railSkeleton('Top rated', 'star');
+    const categories = cat ? [cat] : viewMode === 'activities' ? ACTIVITY_CATEGORIES : PLACE_CATEGORIES;
+    if (top === null) return railSkeleton(`Top rated ${cat ? tr(cat) : viewMode}`, 'star');
     if (cat) {
-      const d = top.filter((x) => cat === 'activity'
-        ? x.category === 'activity'
-        : cat === 'hotel' ? x.category === 'hotel'
-        : cat === 'campsite' ? x.category === 'campsite'
-          : cat === 'accommodation' ? x.category === 'airbnb' || x.accommodation_available
-            : x.category === cat).slice(0, 10);
-      const title = `Top rated ${tr(cat)}${suffix}`;
+      const d = top.filter((x) => x.category === cat).slice(0, 10);
+      const title = `Top rated ${CATS.find((c) => c.key === cat)?.label || tr(cat)}${suffix}`;
       return d.length ? rail(title, catIcon(cat), d, catColor(cat)) : railSkeleton(title, catIcon(cat), catColor(cat));
     }
-    return (<>
-      {top.length > 0 ? rail(`Top rated${suffix}`, 'star', top.slice(0, 10)) : railSkeleton(`Top rated${suffix}`, 'star')}
-      {CATS.map((c) => {
-        const d = top.filter((x) => c.key === 'activity'
-          ? x.category === 'activity'
-          : c.key === 'hotel' ? x.category === 'hotel'
-          : c.key === 'campsite' ? x.category === 'campsite'
-            : c.key === 'accommodation' ? x.category === 'airbnb' || x.accommodation_available
-              : x.category === c.key).slice(0, 10);
-        const title = `${tr(c.key)} · top rated${suffix}`;
-        return d.length ? rail(title, c.icon, d, c.color) : railSkeleton(title, c.icon, c.color);
-      })}
-    </>);
+    const d = top.filter((x) => categories.includes(x.category)).slice(0, 10);
+    const title = `Top rated ${viewMode}${suffix}`;
+    const icon = viewMode === 'activities' ? 'walk-outline' : 'location-outline';
+    return d.length ? rail(title, icon, d) : railSkeleton(title, icon);
   };
 
   // the search bar is the first thing in the list, so it scrolls away; the header then shows a search icon
@@ -264,27 +264,35 @@ export default function Explore({ navigation, route, onInitialLoadComplete }) {
         {q ? <TouchableOpacity onPress={() => { setText(''); setQ(''); }}><Ionicons name="close-circle" size={20} color={C.muted} /></TouchableOpacity> : null}
       </TouchableOpacity>
 
-      {/* categories: 5 per row */}
+      {/* Four category boxes */}
       <View style={{ paddingHorizontal: 8, paddingTop: 12 }}>
         {catRows.map((r, ri) => (
           <View key={ri} style={{ flexDirection: 'row' }}>
             {r.chunk.map((c) => (
-              <CategoryItem key={c.key} c={c} active={cat === c.key} onPress={() => setCat(cat === c.key ? null : c.key)} />
+              <CategoryItem key={c.key} c={c} active={cat === c.key} onPress={() => selectCategory(c.key)} />
             ))}
             {Array.from({ length: r.pad }).map((_, i) => <View key={`pad${i}`} style={{ flex: 1 }} />)}
           </View>
         ))}
       </View>
 
-      {/* services: two wide cards filling the full row */}
-      <View style={{ flexDirection: 'row', paddingHorizontal: 12, marginTop: 12, marginBottom: 4 }}>
-        <ServiceCard icon="car-outline" title={tr('transfer')} subtitle="Airport pickup" color="#0B4F6C" onPress={() => go('AirportTransfer')} />
-        <View style={{ width: 10 }} />
-        <ServiceCard icon="map-outline" title={tr('custom')} subtitle="Plan your trip" color="#E8890C" onPress={() => go('CustomTrip')} />
+      <View style={{ flexDirection: 'row', justifyContent: 'center', marginTop: 4 }}>
+        {[
+          { key: 'activities', title: 'Activities' },
+          { key: 'places', title: 'Places' },
+        ].map((item) => {
+          const active = viewMode === item.key;
+          return (
+            <TouchableOpacity key={item.key} onPress={() => selectViewMode(item.key)}
+              style={{ marginHorizontal: 14, paddingVertical: 6, borderBottomWidth: active ? 2 : 0, borderBottomColor: C.primary }}>
+              <Text style={{ fontSize: 13, fontWeight: active ? '800' : '600', color: active ? C.primary : C.muted }}>{item.title}</Text>
+            </TouchableOpacity>
+          );
+        })}
       </View>
 
       {rails()}
-      <Text style={{ fontSize: 18, fontWeight: '800', margin: 12, marginBottom: 0, color: C.text }}>{q ? `Results for “${q}”` : cat ? tr(cat) : 'All places'}</Text>
+      <Text style={{ fontSize: 18, fontWeight: '800', margin: 12, marginBottom: 0, color: C.text }}>{q ? `Results for “${q}”` : cat ? CATS.find((c) => c.key === cat)?.label || tr(cat) : viewMode === 'activities' ? 'Activities' : 'Places'}</Text>
     </View>
   );
 
@@ -304,7 +312,7 @@ export default function Explore({ navigation, route, onInitialLoadComplete }) {
         {panel}
       </>) : loading ? (<ScrollView onScroll={onScroll} scrollEventThrottle={16}>{header}<SkeletonList n={3} /></ScrollView>) : (
         <FlatList data={rows} keyExtractor={(i) => i.id} keyboardShouldPersistTaps="handled" ListHeaderComponent={header} onScroll={onScroll} scrollEventThrottle={16}
-          ListEmptyComponent={listError ? <View style={{ alignItems: 'center', margin: 30 }}><Muted style={{ textAlign: 'center' }}>Could not load places: {listError}</Muted><Btn title="Try again" kind="ghost" onPress={load} /></View> : <Muted style={{ textAlign: 'center', margin: 30 }}>No places found.</Muted>}
+          ListEmptyComponent={listError ? <View style={{ alignItems: 'center', margin: 30 }}><Muted style={{ textAlign: 'center' }}>Could not load {viewMode === 'activities' ? 'activities' : 'places'}: {listError}</Muted><Btn title="Try again" kind="ghost" onPress={load} /></View> : <Muted style={{ textAlign: 'center', margin: 30 }}>No {viewMode === 'activities' ? 'activities' : 'places'} found.</Muted>}
           renderItem={({ item }) => <ListingCard item={item} onPress={() => navigation.navigate('ListingDetail', { id: item.id })} />}
           ListFooterComponent={<Pager page={page} setPage={setPage} hasMore={hasMore} />} />
       )}

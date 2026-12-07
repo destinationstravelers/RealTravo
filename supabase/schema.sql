@@ -4,7 +4,7 @@ create extension if not exists pgcrypto;
 create extension if not exists pg_trgm with schema extensions;
 
 create type user_role as enum ('user','provider','admin');
-create type listing_category as enum ('hotel','resort','campsite','attraction','airbnb','activity','event','guide');
+create type listing_category as enum ('hotel','resort','campsite','attraction','activity','event','guide');
 create type review_status as enum ('draft','pending','approved','rejected','hidden');
 create type booking_status as enum ('pending','accepted','declined','cancelled','completed');
 create type payment_status as enum ('unpaid','paid','refunded');
@@ -35,7 +35,7 @@ create table admin_page_permissions (
   user_id uuid not null references profiles(id) on delete cascade,
   page_key text not null check (page_key in (
     'listings','providers','trips','vehicles','destinations','payouts','countries','cities',
-    'regions','airports','dropoffs','host_ids','fees','legal','settings','host_balances'
+    'regions','dropoffs','host_ids','fees','legal','settings','host_balances'
   )),
   can_view boolean not null default false,
   can_manage boolean not null default false,
@@ -52,7 +52,7 @@ select p.id, page_key, true, true
 from profiles p
 cross join unnest(array[
   'listings','providers','trips','vehicles','destinations','payouts','countries','cities',
-  'regions','airports','dropoffs','host_ids','fees','legal','settings','host_balances'
+  'regions','dropoffs','host_ids','fees','legal','settings','host_balances'
 ]) as pages(page_key)
 where p.role = 'admin' and not p.is_super_admin
 on conflict (user_id, page_key) do nothing;
@@ -90,7 +90,7 @@ begin
     select jsonb_object_agg(page_key, jsonb_build_object('can_view', true, 'can_manage', true))
       into access
       from unnest(array['listings','providers','trips','vehicles','destinations','payouts','countries','cities',
-        'regions','airports','dropoffs','host_ids','fees','legal','settings','host_balances']) as pages(page_key);
+        'regions','dropoffs','host_ids','fees','legal','settings','host_balances']) as pages(page_key);
   else
     select coalesce(jsonb_object_agg(page_key, jsonb_build_object('can_view', can_view, 'can_manage', can_manage)), '{}'::jsonb)
       into access from admin_page_permissions where user_id = auth.uid();
@@ -139,7 +139,7 @@ begin
     can_view_page := coalesce((item->>'can_view')::boolean, false);
     can_manage_page := coalesce((item->>'can_manage')::boolean, false);
     if page is null or page not in ('listings','providers','trips','vehicles','destinations','payouts','countries','cities',
-      'regions','airports','dropoffs','host_ids','fees','legal','settings','host_balances') then
+      'regions','dropoffs','host_ids','fees','legal','settings','host_balances') then
       raise exception 'Invalid admin page permission';
     end if;
     if can_manage_page then can_view_page := true; end if;
@@ -281,15 +281,6 @@ begin
       if venue.provider_id <> new.provider_id then raise exception 'Create this event using the provider for its venue'; end if;
     elsif new.category = 'event' and new.parent_listing_id is null then
       raise exception 'Events must be linked to an approved hotel, campsite, or attraction'; end if;
-    if new.category = 'airbnb' then
-      if (tg_op = 'INSERT' or new.category is distinct from old.category) and coalesce(new.rooms_count, 0) < 1 then
-        raise exception 'Enter the number of rooms in this accommodation'; end if;
-      if parent_changed and new.parent_listing_id is not null then
-        select * into venue from listings where id = new.parent_listing_id and owner_id = new.owner_id
-          and category in ('hotel','resort','campsite','attraction') and status = 'approved' and deleted_at is null;
-        if venue.id is null then raise exception 'Accommodation can only be linked to your approved hotel, campsite, or attraction'; end if;
-      elsif parent_changed and p.category in ('hotel','campsite','attraction') then
-        raise exception 'Link this accommodation to your approved venue'; end if;
     elsif new.parent_listing_id is not null then raise exception 'Only events and accommodation can be linked to a venue'; end if;
     if new.category = 'guide' and p.category not in ('activity','guide') then
       raise exception 'Your registration is for %, not %', p.category, new.category; end if;
@@ -299,8 +290,7 @@ begin
     if new.category = 'guide' and p.category = 'activity'
       and (p.registration_number is null or p.registration_document_url is null) then
       raise exception 'A business registration number and document are required for guided tours'; end if;
-    if new.category in ('airbnb','activity','guide') and not o.is_bnb_verified
-      and not (new.category = 'airbnb' and new.parent_listing_id is not null) then
+    if new.category in ('activity','guide') and not o.is_bnb_verified then
       raise exception 'Only verified hosts can list %', new.category; end if;
   end if;
   new.updated_at := now(); return new; end $$;
@@ -339,6 +329,36 @@ create table listing_prices (
   is_available boolean not null default true, available_units int check (available_units is null or available_units > 0),
   max_guests int check (max_guests is null or max_guests > 0),
   photo_urls text[] not null default '{}', video_url text);
+create or replace function require_venue_activity() returns trigger language plpgsql set search_path = public as $$
+begin
+  if new.status = 'approved' and new.category in ('hotel','resort','campsite')
+    and not exists (select 1 from listing_prices p where p.listing_id = new.id and p.kind = 'activity' and p.is_available) then
+    raise exception 'Hotel, resort, and campsite listings need at least one available activity';
+  end if;
+  return new;
+end $$;
+create trigger listings_require_activity before insert or update of status, category on listings
+  for each row execute function require_venue_activity();
+create or replace function preserve_venue_activity() returns trigger language plpgsql set search_path = public as $$
+begin
+  if old.kind = 'activity' and old.is_available then
+    perform pg_advisory_xact_lock(hashtext(old.listing_id::text));
+    if exists (select 1 from listings l where l.id = old.listing_id and l.status = 'approved'
+      and l.category in ('hotel','resort','campsite'))
+      and not exists (select 1 from listing_prices p where p.listing_id = old.listing_id and p.id <> old.id
+        and p.kind = 'activity' and p.is_available) then
+      if tg_op = 'DELETE' then
+        raise exception 'An approved hotel, resort, or campsite must keep at least one available activity';
+      elsif new.listing_id <> old.listing_id or new.kind <> 'activity' or not new.is_available then
+        raise exception 'An approved hotel, resort, or campsite must keep at least one available activity';
+      end if;
+    end if;
+  end if;
+  if tg_op = 'DELETE' then return old; end if;
+  return new;
+end $$;
+create trigger listing_prices_keep_activity before update or delete on listing_prices
+  for each row execute function preserve_venue_activity();
 create table offers (
   id uuid primary key default gen_random_uuid(), listing_id uuid not null references listings(id) on delete cascade,
   title text not null, percent_off numeric not null check (percent_off between 1 and 90),
@@ -352,7 +372,7 @@ create table destinations (
   lat double precision, lng double precision, activities text[] not null default '{}', active boolean not null default true);
 create table trip_packages (
   id uuid primary key default gen_random_uuid(), user_id uuid not null references profiles(id) on delete cascade,
-  title text, is_custom boolean not null default false, people int not null default 1, adults int, children int not null default 0, start_date date, end_date date, trip_type text, pickup_time timestamptz,
+  people int not null default 1, adults int, children int not null default 0, start_date date, end_date date, trip_type text, pickup_time timestamptz,
   dropoff_location text, dropoff_lat double precision, dropoff_lng double precision, return_date date, return_time time, contact_phone text, contact_email text,
   pickup_location text, pickup_lat double precision, pickup_lng double precision,
   vehicle_id uuid references vehicles(id), pickup_people int, distance_km numeric,
@@ -373,6 +393,7 @@ create table bookings (
   no_show_reported_at timestamptz, no_show_reported_by uuid references profiles(id),
   no_show_resolution text check (no_show_resolution is null or no_show_resolution in ('pending','refund_guest','pay_host')),
   no_show_reviewed_at timestamptz, no_show_admin_note text, trip_completed_at timestamptz,
+  cancel_requested boolean not null default false, cancel_reason text,
   qr_token uuid not null default gen_random_uuid(), checked_in_at timestamptz, decline_reason text, created_at timestamptz not null default now());
 create index bookings_user on bookings(user_id); create index bookings_listing on bookings(listing_id);
 create table booking_items (
@@ -471,26 +492,12 @@ begin
   end loop; return new; end $$;
 create trigger bookings_capacity before insert on bookings for each row execute function check_capacity();
 
-create table airport_transfers (
-  id uuid primary key default gen_random_uuid(), user_id uuid not null references profiles(id) on delete cascade,
-  vehicle_id uuid not null references vehicles(id), booking_id uuid references bookings(id) on delete set null,
-  pickup text not null, dropoff text not null, pickup_time timestamptz not null, passengers int not null, adults int, children int not null default 0, distance_km numeric not null, price numeric not null, contact_phone text,
-  status booking_status not null default 'pending', payment_status payment_status not null default 'unpaid', created_at timestamptz not null default now());
 create or replace function check_vehicle_capacity() returns trigger language plpgsql set search_path = public as $$
 declare cap int;
 begin select max_passengers into cap from vehicles where id = new.vehicle_id;
-  if tg_table_name = 'airport_transfers' and new.passengers > cap then raise exception 'Vehicle seats only % passengers', cap; end if;
   if tg_table_name = 'trip_packages' and new.vehicle_id is not null and new.pickup_people > cap then raise exception 'Vehicle seats only % passengers', cap; end if;
   return new; end $$;
-create trigger transfers_cap before insert or update on airport_transfers for each row execute function check_vehicle_capacity();
 create trigger packages_cap before insert or update on trip_packages for each row execute function check_vehicle_capacity();
-
-create table custom_trip_requests (
-  id uuid primary key default gen_random_uuid(), user_id uuid not null references profiles(id) on delete cascade,
-  host_listing_id uuid references listings(id), is_company boolean not null default false,
-  destination_ids uuid[] not null default '{}', people int not null, days int not null, activities text[] not null default '{}', note text,
-  offered_price numeric, status text not null default 'pending' check (status in ('pending','accepted','rejected','countered')),
-  admin_note text, created_at timestamptz not null default now());
 create table reviews (
   id uuid primary key default gen_random_uuid(), booking_id uuid not null unique references bookings(id) on delete cascade,
   listing_id uuid not null references listings(id) on delete cascade, user_id uuid not null references profiles(id) on delete cascade,
@@ -510,7 +517,7 @@ create table notifications (id uuid primary key default gen_random_uuid(), user_
   title text not null, body text, urgent boolean not null default false, channel text[] not null default '{in_app}', read boolean not null default false, data jsonb, created_at timestamptz not null default now());
 create table payments (id uuid primary key default gen_random_uuid(), user_id uuid not null references profiles(id),
   booking_id uuid references bookings(id), package_id uuid references trip_packages(id),
-  purpose text not null check (purpose in ('booking','package','subscription','prioritization','transfer')),
+  purpose text not null check (purpose in ('booking','package','subscription','prioritization')),
   provider text not null default 'paystack', reference text unique, amount numeric not null, currency text not null default 'USD',
   status text not null default 'pending', created_at timestamptz not null default now());
 create table provider_payment_settings (provider_user_id uuid primary key references profiles(id) on delete cascade,
@@ -549,6 +556,53 @@ begin select * into b from bookings where id = p_booking and user_id = auth.uid(
   if b.status in ('cancelled','declined','completed') then raise exception 'Cannot cancel'; end if;
   update bookings set status = 'cancelled', payment_status = case when payment_status = 'paid' then 'refunded' else payment_status end where id = p_booking;
   if b.payment_status = 'paid' then update profiles set balance = balance + b.total where id = b.user_id; end if; end $$;
+
+create or replace function host_request_cancel(p_booking uuid, p_reason text) returns void
+language plpgsql security definer set search_path = public as $$
+declare b bookings; host_user uuid;
+begin
+  select * into b from bookings where id = p_booking for update;
+  if b.id is null then raise exception 'Booking not found'; end if;
+  select owner_id into host_user from listings where id = b.listing_id;
+  if host_user is distinct from auth.uid() then raise exception 'Not allowed'; end if;
+  if b.status not in ('pending','accepted') or b.payment_status <> 'paid' then
+    raise exception 'Only paid, pending or accepted bookings can be cancelled by the host';
+  end if;
+  if b.cancel_requested then raise exception 'A cancellation request is already awaiting the guest'; end if;
+  update bookings set cancel_requested = true,
+    cancel_reason = coalesce(nullif(btrim(p_reason), ''), 'The host requested cancellation')
+    where id = b.id;
+  insert into notifications(user_id,title,body,urgent,channel,data)
+  values (b.user_id,'Host requested cancellation',
+    format('Your host asked to cancel %s. Approve to receive a refund, or keep the booking.', coalesce((select title from listings where id = b.listing_id), 'your booking')),
+    b.urgent,'{in_app,email}',jsonb_build_object('type','host_cancel_requested','booking_id',b.id));
+end $$;
+
+create or replace function respond_cancel_request(p_booking uuid, p_accept boolean) returns void
+language plpgsql security definer set search_path = public as $$
+declare b bookings; host_user uuid;
+begin
+  if p_accept is null then raise exception 'Choose whether to approve the cancellation'; end if;
+  select * into b from bookings where id = p_booking and user_id = auth.uid() for update;
+  if b.id is null then raise exception 'Booking not found'; end if;
+  if not b.cancel_requested then raise exception 'There is no cancellation request to respond to'; end if;
+  if b.status not in ('pending','accepted') then raise exception 'This booking can no longer be changed'; end if;
+  select owner_id into host_user from listings where id = b.listing_id;
+  if p_accept then
+    update bookings set status = 'cancelled',
+      payment_status = case when payment_status = 'paid' then 'refunded' else payment_status end,
+      cancel_requested = false where id = b.id;
+    if b.payment_status = 'paid' then update profiles set balance = balance + b.total where id = b.user_id; end if;
+    insert into notifications(user_id,title,body,channel,data)
+    values (host_user,'Cancellation approved','The guest approved the cancellation and the booking total was refunded to their balance.',
+      '{in_app,email}',jsonb_build_object('type','host_cancel_approved','booking_id',b.id));
+  else
+    update bookings set cancel_requested = false, cancel_reason = null where id = b.id;
+    insert into notifications(user_id,title,body,channel,data)
+    values (host_user,'Cancellation declined','The guest chose to keep the booking.',
+      '{in_app,email}',jsonb_build_object('type','host_cancel_declined','booking_id',b.id));
+  end if;
+end $$;
 
 create or replace function report_booking_no_show(p_booking uuid, p_time_zone text) returns void
 language plpgsql security definer set search_path = public as $$
@@ -660,7 +714,10 @@ language sql stable set search_path = public as $$
   select * from (select l.id, l.category, l.title, l.region, l.lat, l.lng, l.photos[1], l.rating_avg, (select min(price) from listing_prices p where p.listing_id = l.id and p.is_available),
       6371 * 2 * asin(sqrt(power(sin(radians(l.lat - p_lat)/2),2) + cos(radians(p_lat)) * cos(radians(l.lat)) * power(sin(radians(l.lng - p_lng)/2),2))) as d
     from listings l where l.status = 'approved' and l.deleted_at is null and l.lat is not null
-      and (p_exclude is null or l.category <> p_exclude) and (p_categories is null or l.category = any(p_categories))) t
+      and (p_exclude is null or l.category <> p_exclude) and (p_categories is null or l.category = any(p_categories))
+      and (l.category not in ('hotel','resort','campsite') or exists (
+        select 1 from listing_prices p where p.listing_id = l.id and p.kind = 'activity' and p.is_available
+      ))) t
   where d <= p_radius_km order by d limit lim; $$;
 
 create or replace function attach_booking_to_package(p_booking uuid, p_package uuid) returns void language sql security definer set search_path = public as $$
@@ -669,10 +726,16 @@ create or replace function attach_booking_to_package(p_booking uuid, p_package u
 
 create or replace function search_suggestions(q text, lim int default 8) returns table(kind text, label text, category listing_category, listing_id uuid)
 language sql stable security invoker set search_path = public, extensions as $$
-  select * from (select 'listing'::text, l.title, l.category, l.id from listings l where l.status = 'approved' and l.deleted_at is null and l.title ilike '%' || q || '%'
+  select * from (select 'listing'::text, l.title, l.category, l.id from listings l where l.status = 'approved' and l.deleted_at is null
+      and (l.category not in ('hotel','resort','campsite') or exists (
+        select 1 from listing_prices p where p.listing_id = l.id and p.kind = 'activity' and p.is_available
+      )) and l.title ilike '%' || q || '%'
       order by l.is_prioritized desc, similarity(l.title, q) desc limit lim) a
   union all select * from (select distinct 'place'::text, coalesce(l.region, l.country), null::listing_category, null::uuid from listings l
-      where l.status = 'approved' and l.deleted_at is null and (l.region ilike '%' || q || '%' or l.country ilike '%' || q || '%') limit 4) b
+      where l.status = 'approved' and l.deleted_at is null
+        and (l.category not in ('hotel','resort','campsite') or exists (
+          select 1 from listing_prices p where p.listing_id = l.id and p.kind = 'activity' and p.is_available
+        )) and (l.region ilike '%' || q || '%' or l.country ilike '%' || q || '%') limit 4) b
   union all select * from (select 'destination'::text, d.name, null::listing_category, null::uuid from destinations d where d.active and d.name ilike '%' || q || '%' limit 3) c
   limit lim; $$;
 
@@ -693,16 +756,24 @@ begin with done as (update bookings set status = 'completed' where status = 'acc
 create or replace view listing_cards with (security_invoker = true) as
 select l.id, l.category, l.title, l.country, l.region, l.location_name, l.lat, l.lng, l.photos[1] as cover, l.rating_avg, l.rating_count, l.is_prioritized, l.event_date,
        (select min(price) from listing_prices p where p.listing_id = l.id and p.is_available) as from_price,
-       l.accommodation_available, l.parent_listing_id, l.rooms_count
+       l.accommodation_available, l.parent_listing_id, l.rooms_count,
+       l.facilities,
+       coalesce((select array_agg(p.label order by p.label) from listing_prices p where p.listing_id = l.id and p.kind = 'activity' and p.is_available), '{}') as activity_names
 from listings l where l.status = 'approved' and l.deleted_at is null
+  and (l.category not in ('hotel','resort','campsite') or exists (
+    select 1 from listing_prices p where p.listing_id = l.id and p.kind = 'activity' and p.is_available
+  ))
   and (l.parent_listing_id is null or exists (
     select 1 from listings venue where venue.id = l.parent_listing_id and venue.status = 'approved' and venue.deleted_at is null
+      and (venue.category not in ('hotel','resort','campsite') or exists (
+        select 1 from listing_prices p where p.listing_id = venue.id and p.kind = 'activity' and p.is_available
+      ))
   ));
 
 -- ===== Row level security =====
 do $$ declare t text; begin
   foreach t in array array['app_settings','profiles','providers','listings','listing_contacts','listing_prices','offers','vehicles','destinations','trip_packages','bookings','booking_items',
-    'airport_transfers','custom_trip_requests','reviews','messages','notifications','payments','provider_payment_settings','provider_booking_forms','payment_methods','provider_payout_accounts']
+    'reviews','messages','notifications','payments','provider_payment_settings','provider_booking_forms','payment_methods','provider_payout_accounts']
   loop execute format('alter table %I enable row level security', t); end loop; end $$;
 
 create policy settings_read on app_settings for select using (true);
@@ -738,10 +809,6 @@ create policy items_insert on booking_items for insert with check (exists(select
 create policy booking_dropoffs_guest_read on booking_dropoffs for select to authenticated using (user_id = auth.uid() or is_admin());
 create policy booking_dropoffs_guest_insert on booking_dropoffs for insert to authenticated
   with check (user_id = auth.uid() and exists(select 1 from bookings b where b.id = booking_id and b.user_id = auth.uid()));
-create policy transfers_own on airport_transfers for all using (user_id = auth.uid() or is_admin()) with check (user_id = auth.uid() or is_admin());
-create policy custom_read on custom_trip_requests for select using (user_id = auth.uid() or is_admin() or exists(select 1 from listings l where l.id = host_listing_id and l.owner_id = auth.uid()));
-create policy custom_insert on custom_trip_requests for insert with check (user_id = auth.uid());
-create policy custom_update on custom_trip_requests for update using (is_admin() or exists(select 1 from listings l where l.id = host_listing_id and l.owner_id = auth.uid()));
 create policy reviews_read on reviews for select using (true);
 create policy reviews_insert on reviews for insert with check (user_id = auth.uid());
 create policy messages_read on messages for select using (exists(select 1 from bookings b where b.id = booking_id and (b.user_id = auth.uid() or exists(select 1 from listings l where l.id = b.listing_id and l.owner_id = auth.uid()))) or is_admin());
@@ -792,7 +859,7 @@ revoke execute on all functions in schema public from public, anon;
 grant execute on function is_admin() to anon, authenticated;
 grant execute on function get_availability(uuid,date,date), get_price_availability(uuid,date,date), nearby_listings(float8,float8,float8,listing_category,listing_category[],int), search_suggestions(text,int) to anon, authenticated;
 grant execute on function cancel_booking(uuid), get_listing_contact(uuid), respond_booking(uuid,boolean,text), scan_qr(uuid), set_listing_visibility(uuid,boolean), attach_booking_to_package(uuid,uuid),
-  report_booking_no_show(uuid,text), resolve_booking_no_show(uuid,text,text) to authenticated;
+  host_request_cancel(uuid,text), respond_cancel_request(uuid,boolean), report_booking_no_show(uuid,text), resolve_booking_no_show(uuid,text,text) to authenticated;
 grant select on listing_cards to anon, authenticated;
 
 -- ===== Storage buckets =====
@@ -892,8 +959,6 @@ create policy booking_items_admin_trip_read on booking_items for select using (
   admin_can_view('trips') and exists (select 1 from bookings b where b.id = booking_id)
 );
 create policy booking_dropoffs_admin_page_read on booking_dropoffs for select using (admin_can_view('dropoffs'));
-create policy custom_trips_admin_page_read on custom_trip_requests for select using (admin_can_view('trips'));
-create policy custom_trips_admin_page_update on custom_trip_requests for update using (admin_can_manage('trips')) with check (admin_can_manage('trips'));
 create policy messages_admin_trip_read on messages for select using (admin_can_view('trips'));
 create policy payment_methods_admin_page_read on payment_methods for select using (admin_can_view('payouts'));
 create policy payment_methods_admin_page_manage on payment_methods for all using (admin_can_manage('payouts')) with check (admin_can_manage('payouts'));
@@ -916,23 +981,29 @@ begin if length(t) < 2 or length(t) > 60 then return; end if;
 create or replace function popular_searches(lim int default 6) returns table(term text) language sql stable security definer set search_path = public as $$
   select term from search_terms order by hits desc, updated_at desc limit lim; $$;
 create or replace function popular_locations(lim int default 8) returns table(label text, n bigint) language sql stable set search_path = public as $$
-  select coalesce(l.region, l.country) as label, count(*) as n from listings l where l.status = 'approved' and l.deleted_at is null group by 1 order by 2 desc limit lim; $$;
+  select coalesce(l.region, l.country) as label, count(*) as n from listings l where l.status = 'approved' and l.deleted_at is null
+    and (l.category not in ('hotel','resort','campsite') or exists (
+      select 1 from listing_prices p where p.listing_id = l.id and p.kind = 'activity' and p.is_available
+    )) group by 1 order by 2 desc limit lim; $$;
 create or replace function top_rated_near(p_lat float8, p_lng float8, p_radius_km float8, lim int default 10)
 returns table(id uuid, category listing_category, title text, region text, country text, location_name text, lat float8, lng float8, cover text, rating_avg numeric, rating_count int, from_price numeric, distance_km float8)
 language sql stable set search_path = public as $$
   select * from (select l.id, l.category, l.title, l.region, l.country, l.location_name, l.lat, l.lng, l.photos[1], l.rating_avg, l.rating_count,
       (select min(price) from listing_prices p where p.listing_id = l.id and p.is_available),
       6371 * 2 * asin(sqrt(power(sin(radians(l.lat - p_lat)/2),2) + cos(radians(p_lat)) * cos(radians(l.lat)) * power(sin(radians(l.lng - p_lng)/2),2))) as d
-    from listings l where l.status = 'approved' and l.deleted_at is null and l.lat is not null) t
+    from listings l where l.status = 'approved' and l.deleted_at is null and l.lat is not null
+      and (l.category not in ('hotel','resort','campsite') or exists (
+        select 1 from listing_prices p where p.listing_id = l.id and p.kind = 'activity' and p.is_available
+      ))) t
   where d <= p_radius_km order by rating_avg desc, rating_count desc, d limit lim; $$;
 grant execute on function log_search(text), popular_searches(int), popular_locations(int), top_rated_near(float8,float8,float8,int) to anon, authenticated;
 
--- ===== v4 additions (already applied to the connected project) =====
--- airports, country_divisions, host_verifications, inquiries, pay-later columns, reminders and image-storage rules.
+-- ===== v4 additions (historical deployment notes) =====
+-- country_divisions, host_verifications, inquiries, pay-later columns, reminders and image-storage rules.
 -- See the migration history in the Supabase dashboard (Database -> Migrations) for the exact statements:
 --   v4_airports_verification_inquiries_reminders_images
--- Key objects: airports, country_divisions, host_verifications (private bucket host-verification), inquiries + respond_inquiry(),
--- bookings.start_time / pay_by, trip_packages.pickup_time, airport_transfers.pickup_lat/lng/dropoff_lat/lng,
+-- Key retained objects: country_divisions, host_verifications (private bucket host-verification), inquiries + respond_inquiry(),
+-- bookings.start_time / pay_by, trip_packages.pickup_time,
 -- send_trip_reminders() (cron every 15 min), expire_pending_bookings() (cancels unpaid after pay_by), triggers that reject non-storage image links.
 
 -- ===== v5: admin-managed Terms & Privacy with user confirmation (already applied) =====
@@ -946,7 +1017,7 @@ grant execute on function log_search(text), popular_searches(int), popular_locat
 -- cancel_booking() (paid = never, unpaid = until 6h before), providers.tra_image_path (TRA certificate photo), realtime on notifications + messages =====
 
 -- ===== v8 (already applied): category_fees, host_payouts + host_summary()/admin_host_balances(), form_plans + form_subscriptions + create_booking_form(),
--- host_request_cancel()/respond_cancel_request(), bookings.pickup_time/booking_form_id/cancel_*, notify_host_paid trigger, experiences rule (airbnb/activity/event/guide) =====
+-- host_request_cancel()/respond_cancel_request(), bookings.pickup_time/booking_form_id/cancel_*, notify_host_paid trigger =====
 
 -- ===== v10 (already applied): listings.schedule_type (always | range | tour | one_time), starts_on, ends_on; listing_is_live() hides finished listings;
 -- check_schedule() enforces range / tour start / one-time date; listing_cards, nearby_listings, top_rated_near use listing_is_live =====

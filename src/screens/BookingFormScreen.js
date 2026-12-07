@@ -4,6 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../lib/AuthContext';
 import { Btn, Card, Input, Label, Muted, Stepper, Loader, Chip } from '../components/ui';
+import { Skel } from '../components/Skeleton';
 import TimeField from '../components/TimeField';
 import DateField from '../components/DateField';
 import PickupTimeField from '../components/PickupTimeField';
@@ -22,31 +23,41 @@ const GAP = 30; // minutes between add-ons
 const ADDON_PAGE_SIZE = 8;
 const PHONE = /^\+?[0-9][0-9\s-]{6,14}$/;
 const CAT_BADGE = {
-  hotel: '🏨 Hotel', resort: '🌴 Resort', campsite: '🏕️ Campsite', attraction: '📷 Attraction', airbnb: '🏠 Airbnb · Accommodation',
-  activity: '🎯 Activity', guide: '🧭 Guide', event: '🎟️ Event',
+  hotel: '🏨 Hotel', resort: '🌴 Resort', campsite: '🏕️ Campsite', attraction: '📷 Attraction',
+  activity: '🎯 Activity', guide: '🧭 Trips & tours', event: '🎟️ Event',
 };
 const UNIT_TXT = { per_night: ' / night', per_person: ' / person', per_group: ' / group', per_day: ' / day' };
 const isDaily = (p) => ['per_night', 'per_day'].includes(p.unit);
 // A "number of days" is only asked for accommodation and for facilities that are priced per day / night
 
 // Add-on rules:
-//  - main = accommodation (hotel/resort/campsite/airbnb)  -> add-ons are ONLY facilities, activities, guides, events
-//  - main = anything else (event, facility, activity, guide, tour) -> add-ons are ONLY accommodation / Airbnb
+//  - main = accommodation (hotel/resort/campsite)  -> add-ons are ONLY facilities, activities, guides, events
+//  - main = anything else (event, facility, activity, guide, tour) -> add-ons are ONLY accommodation
 const addonGroups = (listing) => (listing.category !== 'attraction' && (STAY.includes(listing.category) || !!listing.accommodation_available)
   ? {
     all: { label: '🌍 All', cats: ['activity', 'guide', 'event'], api: 'all' },
     facilities: { label: '🏕️ Facilities', cats: ['activity'], api: 'facilities' },
     activities: { label: '🎯 Activities & events', cats: ['activity', 'guide', 'event'], api: 'activities' },
-    attraction: { label: '📷 Attractions', cats: ['attraction'], api: 'stay' },
   }
   : {
-    stay: { label: '🛏️ All accommodation', cats: ['hotel', 'resort', 'campsite', 'airbnb'], api: 'stay' },
-    hotel: { label: '🏨 Hotels & resorts', cats: ['hotel', 'resort'], api: 'stay' },
+    stay: { label: '🛏️ All accommodation', cats: ['hotel', 'resort', 'campsite'], api: 'stay' },
+    hotel: { label: '🏨 Hotels', cats: ['hotel'], api: 'stay' },
+    resort: { label: '🌴 Resorts', cats: ['resort'], api: 'stay' },
     campsite: { label: '🏕️ Campsites', cats: ['campsite'], api: 'stay' },
-    attraction: { label: '📷 Attractions', cats: ['attraction'], api: 'stay' },
-    airbnb: { label: '🏠 Airbnb', cats: ['airbnb'], api: 'stay' },
   });
 const isStayListing = (x, info) => x.category !== 'attraction' && (STAY.includes(x.category) || !!(info?.accommodation_available ?? x.accommodation_available));
+
+const AddonCardSkeleton = () => (
+  <View style={{ width: '49%', marginBottom: 8, backgroundColor: '#fff', borderRadius: 14, borderWidth: 1, borderColor: '#E5E7EB', overflow: 'hidden' }}>
+    <Skel h={105} r={0} />
+    <View style={{ padding: 12 }}>
+      <Skel w="82%" h={16} />
+      <Skel w="62%" h={12} style={{ marginTop: 8 }} />
+      <Skel w="45%" h={12} style={{ marginTop: 8 }} />
+      <Skel w="35%" h={14} style={{ marginTop: 12 }} />
+    </View>
+  </View>
+);
 
 const Check = ({ on, onPress, disabled, children }) => (
   <TouchableOpacity disabled={disabled} onPress={onPress} style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 6, opacity: disabled ? 0.7 : 1 }}>
@@ -353,10 +364,10 @@ export default function BookingFormScreen({ route, navigation }) {
     </>
   );
 
-  const addonTitle = STAY.includes(l.category) ? 'Add facilities, activities & events (optional)' : 'Add accommodation or Airbnb (optional)';
+  const addonTitle = STAY.includes(l.category) ? 'Add facilities, activities & events (optional)' : 'Add accommodation (optional)';
   const addonHint = STAY.includes(l.category)
-    ? 'You booked accommodation, so you can add facilities, activities, guides and events.'
-    : 'You booked an activity, event, facility or tour, so you can add a place to stay.';
+    ? 'You booked accommodation, so you can add facilities, activities, trips and events.'
+    : 'You booked an activity, event, facility or trip/tour, so you can add a place to stay.';
 
   return (
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 12 }}>
@@ -406,7 +417,7 @@ export default function BookingFormScreen({ route, navigation }) {
         {Object.entries(groups).map(([k, g]) => <Chip key={k} label={g.label} active={groupKey === k} onPress={() => { setGroup(k); setAddonPage(0); }} />)}
       </ScrollView>
       {!date ? <Muted style={{ textAlign: 'center', margin: 16 }}>Choose your visit date to see what you can add.</Muted>
-        : near === null ? <Loader />
+        : near === null ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', marginTop: 8 }}><AddonCardSkeleton /><AddonCardSkeleton /></View>
         : near.length === 0 ? <Muted style={{ textAlign: 'center', margin: 16 }}>Nothing available nearby for this date yet.</Muted>
         : <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' }}>{near.map((x) => {
           const c = chosen[x.id]; const cover = x.photos?.[0] || null; const stay = isStayListing(x);
@@ -428,7 +439,7 @@ export default function BookingFormScreen({ route, navigation }) {
                     {x.rating_avg != null ? <Text style={{ color: C.muted }}>⭐ {Number(x.rating_avg || 0).toFixed(1)} ({x.rating_count || 0})</Text> : <View />}
                     <Text style={{ fontWeight: '800', color: C.primary }}>{x.from_price != null ? (Number(x.from_price) === 0 ? 'Free' : `From ${formatMoney(x.from_price)}${stay ? ' / night' : ''}`) : 'On request'}</Text>
                   </View>
-                  {!!x.facilities?.length && <Muted numberOfLines={2}>Amenities: {x.facilities.join(' · ')}</Muted>}
+                  {!!x.facilities?.length && <Muted numberOfLines={2}>Facilities & amenities: {x.facilities.join(' · ')}</Muted>}
                   {c && <View style={{ marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderTopColor: '#E5E7EB' }}>
                     <Text style={{ fontWeight: '700', color: C.primary }}>✓ Added · {guests} {guests === 1 ? 'person' : 'people'}</Text>
                     <Muted>{c.date} · {c.time}{lengthTxt(c)}</Muted>

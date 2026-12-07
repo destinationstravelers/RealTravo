@@ -8,13 +8,12 @@ import { CATS } from '../lib/categories';
 import { tr } from '../i18n';
 import { C } from '../lib/theme';
 
-const PIN = { hotel: 'blue', campsite: 'green', attraction: 'orange', airbnb: 'red', activity: 'violet', event: 'yellow', guide: 'cyan' };
+const PIN = { hotel: 'blue', resort: 'blue', campsite: 'green', attraction: 'orange', activity: 'violet', event: 'yellow', guide: 'cyan' };
 export default function MapScreen({ navigation }) {
   const [rows, setRows] = useState([]); const [cat, setCat] = useState(null);
   useEffect(() => {
     let q = supabase.from('listing_cards').select('*').not('lat', 'is', null).limit(200);
-    if (cat === 'accommodation') q = q.or('category.eq.airbnb,accommodation_available.eq.true');
-    else if (cat) q = q.eq('category', cat);
+    if (cat) q = q.eq('category', cat);
     q.then(({ data }) => setRows(data || []));
   }, [cat]);
   return (
@@ -40,7 +39,7 @@ export default function MapScreen({ navigation }) {
           {[{ key: null, icon: 'apps-outline' }, ...CATS].map((c) => (
             <TouchableOpacity key={String(c.key)} onPress={() => setCat(c.key)} style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: cat === c.key ? C.primary : '#fff', borderRadius: 16, paddingHorizontal: 10, paddingVertical: 6, margin: 3, elevation: 3 }}>
               <Ionicons name={c.icon} size={14} color={cat === c.key ? '#fff' : C.primary} />
-              <Text style={{ marginLeft: 4, fontSize: 12, color: cat === c.key ? '#fff' : C.text }}>{c.key ? tr(c.key) : 'All'}</Text>
+              <Text style={{ marginLeft: 4, fontSize: 12, color: cat === c.key ? '#fff' : C.text }}>{c.key ? c.label || tr(c.key) : 'All'}</Text>
             </TouchableOpacity>))}
         </View>
       </View>

@@ -29,18 +29,17 @@ const uniqById = (arr) => { const seen = new Set(); return (arr || []).filter((r
 
 // what each kind of host may list.
 const CAT_OPTS = {
-  hotel: ['hotel', 'resort', 'airbnb', 'event'],
-  campsite: ['campsite', 'airbnb', 'event'],
+  hotel: ['hotel', 'resort', 'event'],
+  campsite: ['campsite', 'event'],
   attraction: ['attraction', 'event'],
-  activity: ['airbnb', 'activity', 'guide'],
-  airbnb: ['airbnb'],
+  activity: ['activity', 'guide'],
 };
-const CAT_LABEL = { hotel: 'Hotel', resort: 'Resort', campsite: 'Campsite', attraction: 'Attraction', airbnb: 'Airbnb / accommodation', activity: 'Activity', event: 'Event', guide: 'Guided tour / guide' };
-const PROV_LABEL = { hotel: 'Hotel / Resort', campsite: 'Campsite', attraction: 'Attraction', activity: 'Company / business', airbnb: 'Airbnb' };
+const CAT_LABEL = { hotel: 'Hotel', resort: 'Resort', campsite: 'Campsite', attraction: 'Attraction', activity: 'Activity', event: 'Event', guide: 'Trips & tours' };
+const PROV_LABEL = { hotel: 'Hotel / Resort', campsite: 'Campsite', attraction: 'Attraction', activity: 'Company / business' };
 const VENUE_CATEGORIES = ['hotel', 'resort', 'campsite', 'attraction'];
 
 // The "main" price each category must have
-const MAIN = { hotel: 'room', resort: 'room', campsite: 'room', airbnb: 'room', guide: 'guide' }; // everything else = entrance
+const MAIN = { hotel: 'room', resort: 'room', campsite: 'room', guide: 'guide' }; // everything else = entrance
 const MAIN_TXT = {
   entrance: { title: 'Entrance fee', hint: 'Set custom ticket rates for local adults, local children, foreign adults, and foreign children.' },
   room: { title: 'Room price', hint: 'Price per night in USD. Add a row for each room type.' },
@@ -72,7 +71,6 @@ export default function ListingForm({ route, navigation }) {
   const catOptions = listing ? allOpts : !listingRulesLoaded || listingRulesError ? [] : allOpts.filter((c) => {
     if (VENUE_CATEGORIES.includes(c)) return !existingVenue;
     if (c === 'event') return !!approvedVenue && ['hotel', 'campsite', 'attraction'].includes(provider?.category);
-    if (c === 'airbnb') return provider?.category === 'airbnb' || !!approvedVenue;
     return true;
   });
 
@@ -81,8 +79,8 @@ export default function ListingForm({ route, navigation }) {
     lat: listing?.lat, lng: listing?.lng, google_place_id: listing?.google_place_id, hours: hoursFrom(listing),
     entrance_fee_free: !!listing?.entrance_fee_free,
     accommodation_available: listing
-      ? (listing.accommodation_available ?? ['hotel', 'resort', 'campsite', 'airbnb'].includes(listing.category))
-      : ['hotel', 'resort', 'campsite', 'airbnb'].includes(allOpts[0] || 'hotel'),
+      ? (listing.accommodation_available ?? ['hotel', 'resort', 'campsite'].includes(listing.category))
+      : ['hotel', 'resort', 'campsite'].includes(allOpts[0] || 'hotel'),
     amenities: old.filter((a) => AMENITIES.includes(a)), other: old.filter((a) => !AMENITIES.includes(a)).join(', '),
     photos: [...new Set(listing?.photos || [])].slice(0, MAX_PHOTOS), event_date: listing?.event_date, schedule_type: listing?.schedule_type || 'always', starts_on: listing?.starts_on || '', ends_on: listing?.ends_on || '',
     tour_time: listing?.open_time ? listing.open_time.slice(0, 5) : '08:00', one_date: listing?.event_date ? ymd(new Date(listing.event_date)) : '',
@@ -100,14 +98,14 @@ export default function ListingForm({ route, navigation }) {
   const [savingPrice, setSavingPrice] = useState(null);
   const set = (k) => (v) => setF((x) => ({ ...x, [k]: v }));
   const setCategory = (category) => {
-    setF((x) => ({ ...x, category, accommodation_available: category !== 'attraction' && ['hotel', 'resort', 'campsite', 'airbnb'].includes(category) }));
-    if (!['airbnb', 'event'].includes(category)) setParentListingId('');
+    setF((x) => ({ ...x, category, accommodation_available: category !== 'attraction' && ['hotel', 'resort', 'campsite'].includes(category) }));
+    if (category !== 'event') setParentListingId('');
   };
 
   const mainKind = MAIN[f.category] || 'entrance';
   const canBeFree = mainKind === 'entrance';
   const isFree = canBeFree && f.entrance_fee_free;
-  const needsSpecificListingPhotos = ['airbnb', 'activity', 'guide'].includes(f.category);
+  const needsSpecificListingPhotos = ['activity', 'guide'].includes(f.category);
 
   useEffect(() => { if (!f.country) return setRegions([]); supabase.from('country_divisions').select('name, countries!inner(name)').eq('countries.name', f.country).eq('active', true).order('name').then(({ data }) => setRegions([...new Set((data || []).map((r) => r.name))])); }, [f.country]);
   useEffect(() => {
@@ -301,15 +299,22 @@ export default function ListingForm({ route, navigation }) {
   const save = async () => {
     if (!providerId) return Alert.alert('Your provider registration must be approved first');
     if (!catOptions.includes(f.category)) return Alert.alert('Category', 'Your registration cannot list this type.');
-    const needsParent = f.category === 'event' || (f.category === 'airbnb' && ['hotel', 'campsite', 'attraction'].includes(provider?.category));
+    if (listing && !pricesLoaded) return Alert.alert('Options are still loading', 'Wait for listing options to finish loading, then try again.');
+    const needsParent = f.category === 'event';
     if (needsParent && !parentListingId) return Alert.alert('Venue required', 'Choose your approved hotel, campsite, or attraction first.');
     const parentVenue = parentVenues.find((x) => x.id === parentListingId);
     if (!f.title || (parentVenue?.lat ?? f.lat) == null) return Alert.alert('Title and a map location are required');
     if (needsSpecificListingPhotos && f.photos.length < MIN_OPTION_PHOTOS)
-      return Alert.alert('Listing photos', `Add at least ${MIN_OPTION_PHOTOS} photos for this ${f.category === 'airbnb' ? 'accommodation' : 'activity'}.`);
+      return Alert.alert('Listing photos', `Add at least ${MIN_OPTION_PHOTOS} photos for this activity.`);
     if (['guide', 'activity'].includes(f.category) && (!f.meeting_point || f.meeting_point_lat == null || f.meeting_point_lng == null))
       return Alert.alert('Meeting point', 'Choose a meeting or pickup point on the map.');
     if (!isFree && !prices.some((p) => p.kind === mainKind && Number(p.price) > 0)) return Alert.alert(MAIN_TXT[mainKind].title, `Enter the ${MAIN_TXT[mainKind].title.toLowerCase()} (more than 0)${canBeFree ? ', or switch on "Free entrance"' : ''}.`);
+    if (['hotel', 'resort', 'campsite'].includes(f.category)) {
+      const activity = prices.find((p) => p.kind === 'activity' && p.is_available !== false);
+      if (!activity) return Alert.alert('Activities required', 'Add at least one available activity before listing this accommodation.');
+      const invalid = validatePrice(activity);
+      if (invalid) return Alert.alert('Activity required', invalid);
+    }
     if (!listing && f.accommodation_available) {
       const roomOptions = prices.filter((p) => p.kind === 'room');
       if (f.accommodation_available && !roomOptions.some((p) => Number(p.price) > 0))
@@ -338,8 +343,8 @@ export default function ListingForm({ route, navigation }) {
     let eventIso = null;
     if (sched === 'one_time') { if (!f.one_date) return Alert.alert('Date', 'Choose the date.'); const at = new Date(`${f.one_date}T${f.one_time}:00`); if (at.getTime() < Date.now()) return Alert.alert('Date', 'Choose a date and time in the future.'); eventIso = at.toISOString(); }
     const row = { provider_id: providerId, owner_id: session.user.id, city: provider?.city || listing?.city || null, category: f.category, title: f.title, description: f.description, country: parentVenue?.country || f.country, region: parentVenue?.region || f.region, location_name: parentVenue?.location_name || f.location_name, lat: parentVenue?.lat ?? f.lat, lng: parentVenue?.lng ?? f.lng, google_place_id: parentVenue?.google_place_id || f.google_place_id,
-      parent_listing_id: ['airbnb', 'event'].includes(f.category) ? parentListingId || null : null,
-      rooms_count: f.category === 'airbnb' ? prices.filter((p) => p.kind === 'room').reduce((n, p) => n + (Number(p.available_units) || 0), 0) || listing?.rooms_count || 1 : null,
+      parent_listing_id: f.category === 'event' ? parentListingId || null : null,
+      rooms_count: null,
       opening_hours: parentVenue?.opening_hours || f.hours, open_days: parentVenue?.open_days || openDays, open_time: parentVenue?.open_time || (sched === 'tour' ? f.tour_time : first.open), close_time: parentVenue?.close_time || first.close, entrance_fee_free: isFree, accommodation_available: isVenueAttraction ? false : f.accommodation_available, facilities: parentVenue?.facilities || amenities, photos: f.photos, event_date: eventIso, schedule_type: sched, starts_on: (sched === 'range' || sched === 'tour') ? f.starts_on : null, ends_on: (sched === 'range' || sched === 'tour') ? f.ends_on : null,
       daily_limit: f.daily_limit ? Number(f.daily_limit) : null,
       pickup_times: ['guide', 'activity'].includes(f.category) ? f.pickup_times : [],
@@ -371,7 +376,6 @@ export default function ListingForm({ route, navigation }) {
 
   const providerNote = !provider ? null
     : ['hotel', 'campsite', 'attraction'].includes(provider.category) ? 'You can create one main venue. After it is approved, you can add linked accommodation and multiple events.'
-    : provider.category === 'airbnb' ? 'Create your accommodation listing and set its total number of rooms.'
     : 'Company hosts can list activities and guided tours. Events must belong to an approved venue.';
   const selectableParentVenues = f.category === 'event'
     ? parentVenues.filter((x) => x.provider_id === providerId)
@@ -441,7 +445,7 @@ export default function ListingForm({ route, navigation }) {
   return (
     <ScrollView contentContainerStyle={{ padding: 12 }} keyboardShouldPersistTaps="handled">
       {!approved.length && <Text style={{ color: '#D64545' }}>No approved provider profile yet.</Text>}
-      {!listing && approved.length > 1 && <><Label>Hosting as</Label><View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>{approved.map((p) => <View key={p.id} style={{ marginBottom: 6 }}><Chip label={`${PROV_LABEL[p.category] || p.category} · ${p.business_name}`} active={providerId === p.id} onPress={() => { const category = (CAT_OPTS[p.category] || [])[0] || f.category; setProviderId(p.id); setF((x) => ({ ...x, category, accommodation_available: category !== 'attraction' && ['hotel', 'resort', 'campsite', 'airbnb'].includes(category) })); setParentListingId(''); }} /></View>)}</View></>}
+      {!listing && approved.length > 1 && <><Label>Hosting as</Label><View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>{approved.map((p) => <View key={p.id} style={{ marginBottom: 6 }}><Chip label={`${PROV_LABEL[p.category] || p.category} · ${p.business_name}`} active={providerId === p.id} onPress={() => { const category = (CAT_OPTS[p.category] || [])[0] || f.category; setProviderId(p.id); setF((x) => ({ ...x, category, accommodation_available: category !== 'attraction' && ['hotel', 'resort', 'campsite'].includes(category) })); setParentListingId(''); }} /></View>)}</View></>}
       {providerNote && <Muted>{providerNote}</Muted>}
 
       <Label>What are you listing?</Label>
@@ -450,8 +454,8 @@ export default function ListingForm({ route, navigation }) {
         : catOptions.length
           ? <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>{catOptions.map((c) => <View key={c} style={{ marginBottom: 6 }}><Chip label={CAT_LABEL[c] || c} active={f.category === c} onPress={() => setCategory(c)} /></View>)}</View>
           : <Muted>{listingRulesError ? 'Venue restrictions could not be loaded. Close and reopen this form to try again.' : listingRulesLoaded && existingVenue && existingVenue.status !== 'approved' ? 'Your venue is still under review. You can add linked accommodation or events after it is approved.' : listingRulesLoaded ? 'You have already listed everything this registration allows.' : 'Checking your listing eligibility…'}</Muted>}
-      {['event', 'airbnb'].includes(f.category) && parentVenues.length > 0 && <>
-        <Label>{f.category === 'event' ? 'Event venue' : ['hotel', 'campsite', 'attraction'].includes(provider?.category) ? 'Accommodation venue' : 'Located at (optional)'}</Label>
+      {f.category === 'event' && parentVenues.length > 0 && <>
+        <Label>Event venue</Label>
         <SelectField
           value={parentListingId}
           options={selectableParentVenues.map((x) => ({ value: x.id, label: `${x.title} · ${CAT_LABEL[x.category] || x.category}` }))}
@@ -524,7 +528,7 @@ export default function ListingForm({ route, navigation }) {
 
       {!isVenueAttraction && mainKind !== 'room' && <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 10 }}>
         <Text style={{ flex: 1, fontWeight: '700' }}>Overnight accommodation is available here</Text>
-        <Switch value={f.accommodation_available} onValueChange={set('accommodation_available')} disabled={['hotel', 'resort', 'campsite', 'airbnb'].includes(f.category)} />
+        <Switch value={f.accommodation_available} onValueChange={set('accommodation_available')} disabled={['hotel', 'resort', 'campsite'].includes(f.category)} />
       </View>}
       {!isVenueAttraction && mainKind !== 'room' && (f.accommodation_available || accommodationRows.length > 0) && <>
         <Label>Accommodation types</Label>
@@ -533,13 +537,13 @@ export default function ListingForm({ route, navigation }) {
         {f.accommodation_available && <Btn kind="ghost" title="＋ Add accommodation type" onPress={() => addPrice('room')} />}
       </>}
 
-      <Label>Activities</Label>
+      <Label>{['hotel', 'resort', 'campsite'].includes(f.category) ? `${f.category[0].toUpperCase()}${f.category.slice(1)} activities` : 'Activities'}</Label>
       <Muted>Each activity has its own name, details, photos, and availability setting.</Muted>
       {activityRows.map(renderExtraRow)}
       <Btn kind="ghost" title="＋ Add activity" onPress={() => addPrice('activity')} />
 
-      <Label>Facilities</Label>
-      <Muted>Each facility has its own details, photos, and availability setting. Attractions can offer facilities but not accommodation.</Muted>
+      <Label>Facilities and amenities</Label>
+      <Muted>Each facility or amenity has its own details, photos, and availability setting.</Muted>
       {facilityRows.map(renderExtraRow)}
       <Btn kind="ghost" title="＋ Add facility" onPress={() => addPrice('facility')} />
 
@@ -550,9 +554,9 @@ export default function ListingForm({ route, navigation }) {
       </>
 
       <Label>Daily limit (max guests per day, optional)</Label><Input keyboardType="number-pad" value={f.daily_limit} onChangeText={set('daily_limit')} />
-      <Label>Amenities (choose from the list)</Label>
+      <Label>Facilities and amenities (choose from the list)</Label>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>{AMENITIES.map((a) => <View key={a} style={{ marginBottom: 6 }}><Chip label={a} active={f.amenities.includes(a)} onPress={() => toggleAmenity(a)} /></View>)}</View>
-      <Label>Other amenities (comma separated)</Label><Input value={f.other} onChangeText={set('other')} placeholder="e.g. Rooftop bar, Bicycle hire" />
+      <Label>Custom facilities or amenities (comma separated)</Label><Input value={f.other} onChangeText={set('other')} placeholder="e.g. Rooftop bar, Bicycle hire" />
 
       {['guide', 'activity'].includes(f.category) && <>
         <Label>Meeting or pickup point</Label>
