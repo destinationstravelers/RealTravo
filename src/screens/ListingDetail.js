@@ -201,7 +201,8 @@ export default function ListingDetail({ route, navigation }) {
             <Text style={{ fontWeight: '800', marginLeft: 8 }}>Meeting and pickup</Text>
           </View>
           {l.meeting_point && <Text style={{ marginTop: 6 }}>Meet at: {l.meeting_point}</Text>}
-          {l.pickup_from_guest_location && <Text style={{ marginTop: 4 }}>Pickup from your location may be available.</Text>}
+          {l.pickup_from_guest_location && <Text style={{ marginTop: 4 }}>Host-arranged pickup from your location to the meeting point is available. The host provides the vehicle; fee: {Number(l.pickup_fee) > 0 ? `${formatMoney(Number(l.pickup_fee))} per booking` : 'no additional fee'}.</Text>}
+          <Text style={{ marginTop: 4 }}>You can also travel to the meeting point on your own.</Text>
           {l.meeting_point_lat != null && l.meeting_point_lng != null && <Text style={{ color: C.primary, marginTop: 4 }}>The meeting point is shown on the map below.</Text>}
         </Card>}
         {l.pickup_times?.length > 0 && <Card><View style={{ flexDirection: 'row', alignItems: 'center' }}><Ionicons name="car" size={20} color={C.primary} /><Text style={{ fontWeight: '800', marginLeft: 8 }}>Pickup times</Text></View><Text style={{ marginTop: 4 }}>{l.pickup_times.join('  ·  ')}</Text></Card>}

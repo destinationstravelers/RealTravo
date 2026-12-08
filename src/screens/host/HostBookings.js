@@ -209,10 +209,18 @@ export default function HostBookings({ navigation }) {
           </View>
         </View>
 
-        {!!b.meeting_point && (
+        {!!(b.meeting_mode || b.meeting_point) && (
           <View style={s.pickup}>
             <Ionicons name="location" size={16} color={C.primary} />
-            <Text style={s.pickupText}>Pickup: {b.meeting_point}{b.pickup_time ? ` at ${b.pickup_time.slice(0, 5)}` : ''}</Text>
+            <Text style={s.pickupText}>
+              {!b.meeting_mode
+                ? `Pickup: ${b.meeting_point}${b.pickup_time ? ` at ${b.pickup_time.slice(0, 5)}` : ''}`
+                : b.meeting_mode === 'pickup'
+                ? `Host pickup: ${b.pickup_location || b.meeting_point || 'Location not provided'}${b.pickup_time ? ` at ${b.pickup_time.slice(0, 5)}` : ''}`
+                : b.meeting_mode === 'meet'
+                  ? `Meeting point: ${b.meeting_point || b.pickup_location || 'Host meeting point'}`
+                  : 'Guest will travel to the activity independently'}
+            </Text>
           </View>
         )}
 

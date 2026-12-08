@@ -244,6 +244,7 @@ create table listings (
   daily_limit int check (daily_limit is null or daily_limit > 0),
   meeting_point text, meeting_point_lat double precision, meeting_point_lng double precision,
   pickup_from_guest_location boolean not null default false,
+  pickup_fee numeric not null default 0 check (pickup_fee >= 0),
   verified_once boolean not null default false,
   created_at timestamptz not null default now(), updated_at timestamptz not null default now());
 create index listings_provider_category_active_idx on listings(provider_id, category) where deleted_at is null;
@@ -387,6 +388,7 @@ create table bookings (
   guests int not null default 1 check (guests > 0), adults int, children int not null default 0,
   local_adults int not null default 0 check (local_adults >= 0), local_children int not null default 0 check (local_children >= 0),
   foreign_adults int not null default 0 check (foreign_adults >= 0), foreign_children int not null default 0 check (foreign_children >= 0),
+  meeting_mode text check (meeting_mode is null or meeting_mode in ('pickup', 'meet', 'self')),
   pickup_location text, pickup_lat double precision, pickup_lng double precision,
   pickup_time time, return_date date, return_time time, contact_phone text, contact_email text, meeting_point text, note text,
   subtotal numeric not null default 0, discount numeric not null default 0, total numeric not null default 0, commission numeric not null default 0,

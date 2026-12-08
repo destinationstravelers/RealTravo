@@ -1,7 +1,7 @@
 export const CATS = [
-  { key: 'hotel', label: 'Hotel activities', icon: 'bed-outline', color: '#2F6FDE' },
-  { key: 'resort', label: 'Resort activities', icon: 'sunny-outline', color: '#E8890C' },
-  { key: 'campsite', label: 'Campsite activities', icon: 'bonfire-outline', color: '#2E9E5B' },
+  { key: 'hotel', label: 'Hotels', icon: 'bed-outline', color: '#2F6FDE' },
+  { key: 'resort', label: 'Resorts', icon: 'sunny-outline', color: '#E8890C' },
+  { key: 'campsite', label: 'Campsites', icon: 'bonfire-outline', color: '#2E9E5B' },
   { key: 'guide', icon: 'compass-outline', color: '#0E9AA7' },
 ];
 export const catColor = (k) => CATS.find((c) => c.key === k)?.color || '#1B4432';

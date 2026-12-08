@@ -86,7 +86,7 @@ export default function ListingForm({ route, navigation }) {
     tour_time: listing?.open_time ? listing.open_time.slice(0, 5) : '08:00', one_date: listing?.event_date ? ymd(new Date(listing.event_date)) : '',
     one_time: listing?.event_date ? `${String(new Date(listing.event_date).getHours()).padStart(2, '0')}:${String(new Date(listing.event_date).getMinutes()).padStart(2, '0')}` : '18:00', daily_limit: listing?.daily_limit ? String(listing.daily_limit) : '', pickup_times: listing?.pickup_times || [],
     meeting_point: listing?.meeting_point || '', meeting_point_lat: listing?.meeting_point_lat ?? null, meeting_point_lng: listing?.meeting_point_lng ?? null,
-    pickup_from_guest_location: !!listing?.pickup_from_guest_location });
+    pickup_from_guest_location: !!listing?.pickup_from_guest_location, pickup_fee: String(listing?.pickup_fee ?? 0) });
 
   const [prices, setPrices] = useState([]); const [pricesLoaded, setPricesLoaded] = useState(!listing);
   const [newPT, setNewPT] = useState('08:00');
@@ -308,6 +308,8 @@ export default function ListingForm({ route, navigation }) {
       return Alert.alert('Listing photos', `Add at least ${MIN_OPTION_PHOTOS} photos for this activity.`);
     if (['guide', 'activity'].includes(f.category) && (!f.meeting_point || f.meeting_point_lat == null || f.meeting_point_lng == null))
       return Alert.alert('Meeting point', 'Choose a meeting or pickup point on the map.');
+    if (['guide', 'activity'].includes(f.category) && (!Number.isFinite(Number(f.pickup_fee)) || Number(f.pickup_fee) < 0))
+      return Alert.alert('Pickup fee', 'Enter a valid non-negative host pickup fee.');
     if (!isFree && !prices.some((p) => p.kind === mainKind && Number(p.price) > 0)) return Alert.alert(MAIN_TXT[mainKind].title, `Enter the ${MAIN_TXT[mainKind].title.toLowerCase()} (more than 0)${canBeFree ? ', or switch on "Free entrance"' : ''}.`);
     if (['hotel', 'resort', 'campsite'].includes(f.category)) {
       const activity = prices.find((p) => p.kind === 'activity' && p.is_available !== false);
@@ -352,6 +354,7 @@ export default function ListingForm({ route, navigation }) {
       meeting_point_lat: ['guide', 'activity'].includes(f.category) ? f.meeting_point_lat : null,
       meeting_point_lng: ['guide', 'activity'].includes(f.category) ? f.meeting_point_lng : null,
       pickup_from_guest_location: ['guide', 'activity'].includes(f.category) ? f.pickup_from_guest_location : false,
+      pickup_fee: ['guide', 'activity'].includes(f.category) && f.pickup_from_guest_location ? Number(f.pickup_fee) : 0,
       status: ['approved', 'hidden'].includes(listing?.status) ? listing.status : 'pending', admin_note: null };
     const q = listing ? supabase.from('listings').update(row).eq('id', listing.id).select().single() : supabase.from('listings').insert(row).select().single();
     const { data, error } = await q; if (error) return Alert.alert('Cannot save', error.message);
@@ -567,6 +570,11 @@ export default function ListingForm({ route, navigation }) {
           <Text style={{ flex: 1, fontWeight: '700' }}>Allow pickup from the guest's location</Text>
           <Switch value={f.pickup_from_guest_location} onValueChange={set('pickup_from_guest_location')} />
         </View>
+        {f.pickup_from_guest_location && <>
+          <Label>Host pickup fee (one way, per booking)</Label>
+          <Muted>This fee is charged only when a guest chooses host-arranged pickup from their location to your meeting point. It is paid to you with the booking; no app vehicle is used.</Muted>
+          <Input value={f.pickup_fee} onChangeText={set('pickup_fee')} keyboardType="decimal-pad" placeholder="0" />
+        </>}
         <Label>Fixed pickup times (optional)</Label>
         <Muted>Add two or more times if guests are picked up at set times (for example 06:00 and 09:00). Guests choose one. Leave empty to let guests choose any time.</Muted>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>{f.pickup_times.map((t) => <View key={t} style={{ marginBottom: 6 }}><Chip label={`🕒 ${t}  ✕`} onPress={() => set('pickup_times')(f.pickup_times.filter((x) => x !== t))} /></View>)}</View>

@@ -167,9 +167,10 @@ export default function BookingDetail({ route, navigation }) {
     : statusStyle(b.status);
   const L = b.listings || {};
   const items = bookingItems;
+  const hostPickupItem = items.find((item) => item.label === 'Host pickup fee');
   const drop = [].concat(b.booking_dropoffs || [])[0];
   const isReturn = (b.trip_type || pkg?.trip_type) === 'return';
-  const hasTransport = !!(b.pickup_location || pkg?.pickup_location || drop || veh || b.return_date);
+  const hasTransport = !!(b.meeting_mode || b.pickup_location || pkg?.pickup_location || drop || veh || b.return_date);
   const mainTotal = Number(b.total || 0);
   const addonTotal = kids.reduce((x, k) => x + Number(k.total || 0), 0);
   const transfer = Number(pkg?.transfer_price || 0);
@@ -306,10 +307,16 @@ export default function BookingDetail({ route, navigation }) {
 
       {/* LAST SECTION, closed until tapped */}
       {hasTransport && (
-        <Collapsible icon="car-outline" title="Pickup and return">
-          <Row label="Trip" value={isReturn ? 'Pickup and return' : 'Pickup only'} />
-          <Row label="Pickup place" value={b.pickup_location || pkg?.pickup_location || '-'} />
-          <Row label="Pickup time" value={b.pickup_time ? hm(b.pickup_time) : isoTime(pkg?.pickup_time)} />
+        <Collapsible icon="car-outline" title={['guide', 'activity'].includes(L.category) ? 'Meeting and pickup' : 'Pickup and return'}>
+          {b.meeting_mode && <Row label="How you will join" value={b.meeting_mode === 'pickup' ? 'Host-arranged pickup (host vehicle)' : b.meeting_mode === 'meet' ? 'Meet at the host point' : 'Travel independently'} />}
+          {!b.meeting_mode && <Row label="Trip" value={isReturn ? 'Pickup and return' : 'Pickup only'} />}
+          {b.meeting_mode === 'pickup'
+            ? <Row label="Your pickup location" value={b.pickup_location || b.meeting_point || '-'} />
+            : b.meeting_mode === 'meet'
+              ? <Row label="Meeting point" value={b.meeting_point || b.pickup_location || '-'} />
+              : !b.meeting_mode && <Row label="Pickup place" value={b.pickup_location || pkg?.pickup_location || '-'} />}
+          {b.meeting_mode !== 'self' && <Row label="Pickup / meeting time" value={b.pickup_time ? hm(b.pickup_time) : isoTime(pkg?.pickup_time)} />}
+          {hostPickupItem && <Row label="Host pickup fee" value={formatMoney(hostPickupItem.amount)} />}
           {isReturn && <Row label="Drop-off place" value={drop?.dropoff_location || pkg?.dropoff_location || b.pickup_location || '-'} />}
           {isReturn && <Row label="Return" value={`${fmtDate(b.return_date || pkg?.return_date)} at ${hm(b.return_time || pkg?.return_time)}`} />}
           {!!veh && <Row label="Vehicle" value={`${veh.name} (max ${veh.max_passengers})`} />}

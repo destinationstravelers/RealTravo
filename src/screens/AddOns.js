@@ -15,7 +15,7 @@ import { pickLocation } from '../lib/pickBus';
 import Img from '../components/Img';
 
 // Last step (also reachable from My Trips): accommodation, activities and events.
-// No pickup here: pickup, drop-off and return belong to the main booking only.
+// App vehicle transfers belong to the main booking; activity listings can arrange their own host pickup.
 const GROUPS = {
   all: { label: '🌍 All', cats: ['hotel', 'resort', 'campsite', 'activity', 'event', 'guide'] },
   stay: { label: '🛏️ Stays & accommodation', cats: ['hotel', 'resort', 'campsite'] },
@@ -59,7 +59,9 @@ export default function AddOns({ route, navigation }) {
     : guests;
   const mainTime = draft?.time || (main?.start_time ? main.start_time.slice(0, 5) : '10:00');
   const useBalance = draft?.useBalance;
-  const t = draft ? draft.transfer : (main?.pickup_time ? { pickupTime: main.pickup_time.slice(0, 5), returnDate: main.return_date || null, returnTime: main.return_time ? main.return_time.slice(0, 5) : null } : null);
+  const t = draft
+    ? draft.transfer || (draft.meetingMode === 'pickup' ? { pickupTime: draft.meetingPickupTime } : null)
+    : (main?.pickup_time ? { pickupTime: main.pickup_time.slice(0, 5), returnDate: main.return_date || null, returnTime: main.return_time ? main.return_time.slice(0, 5) : null } : null);
   const lastDay = t?.returnDate && t.returnDate > endDate ? t.returnDate : endDate;
   const { blocks: baseBlocks } = mainBlocks(listing, date, endDate, mainTime, t);   // main booking, pickup, return trip
 
@@ -82,7 +84,7 @@ export default function AddOns({ route, navigation }) {
     if (priceError) return Alert.alert('Could not load add-on', priceError.message);
     const activePrices = (prices || []).filter((p) => p.is_available !== false
       && !(l.category === 'attraction' && p.kind === 'room'));
-    const { data: info, error: infoError } = await supabase.from('listings').select('id,title,category,opening_hours,event_date,schedule_type,starts_on,ends_on,open_time,duration_minutes,accommodation_available,pickup_times,meeting_point,meeting_point_lat,meeting_point_lng,pickup_from_guest_location').eq('id', l.id).single();
+    const { data: info, error: infoError } = await supabase.from('listings').select('id,title,category,opening_hours,event_date,schedule_type,starts_on,ends_on,open_time,duration_minutes,accommodation_available,pickup_times,meeting_point,meeting_point_lat,meeting_point_lng,pickup_from_guest_location,pickup_fee').eq('id', l.id).single();
     if (infoError) return Alert.alert('Could not load add-on', infoError.message);
     const ev = info && (info.category === 'event' || info.schedule_type === 'one_time') && info.event_date ? new Date(info.event_date) : null;
     const slot = ev ? { date: ymd(ev), time: hhmm(ev.getHours() * 60 + ev.getMinutes()) } : { date, time: '' };
@@ -119,7 +121,8 @@ export default function AddOns({ route, navigation }) {
         : [...item.items, price];
     return { ...c, [id]: { ...item, items, ...(price.kind === 'room' ? { rooms: Math.max(1, Math.ceil(guests / (Number(price.max_guests) || 1))) } : {}) } };
   });
-  const lineTotal = (c) => c.items.reduce((s, p) => s + Number(p.price) * (p.kind === 'room' ? c.rooms : p.unit === 'per_group' ? 1 : lineItemQuantity(p)) * (['per_night', 'per_day'].includes(p.unit) ? c.nights : 1), 0);
+  const pickupFee = (c) => c.meetingMode === 'pickup' ? Number(c.info?.pickup_fee) || 0 : 0;
+  const lineTotal = (c) => c.items.reduce((s, p) => s + Number(p.price) * (p.kind === 'room' ? c.rooms : p.unit === 'per_group' ? 1 : lineItemQuantity(p)) * (['per_night', 'per_day'].includes(p.unit) ? c.nights : 1), 0) + pickupFee(c);
   const extras = Object.values(chosen);
   const extrasTotal = extras.reduce((s, c) => s + lineTotal(c), 0);
   const transferPrice = t?.price || 0;
@@ -140,7 +143,11 @@ export default function AddOns({ route, navigation }) {
       problems.push(`${c.l.title}: choose the activity pickup location.`);
     if (['guide', 'activity'].includes(c.l.category) && c.meetingMode === 'pickup' && !c.pickupTime)
       problems.push(`${c.l.title}: choose the activity pickup time.`);
-    if (['guide', 'activity'].includes(c.l.category) && c.meetingMode !== 'pickup' && !c.meetingPoint)
+    if (['guide', 'activity'].includes(c.l.category) && c.meetingMode === 'pickup' && c.pickupTime && c.time) {
+      const { problems: pickupProblems } = mainBlocks(c.info || c.l, c.date, c.date, c.time, { pickupTime: c.pickupTime });
+      pickupProblems.forEach((problem) => problems.push(`${c.l.title}: ${problem}`));
+    }
+    if (['guide', 'activity'].includes(c.l.category) && c.meetingMode === 'meet' && !c.meetingPoint)
       problems.push(`${c.l.title}: choose the host meeting point.`);
   });
   addonClashes(baseBlocks, extras.map(blockOf), GAP).forEach((m) => problems.push(m));
@@ -195,18 +202,21 @@ export default function AddOns({ route, navigation }) {
           start_time: mainTime + ':00', note: draft.note, contact_phone: contactPhone, contact_email: contactEmail, subtotal: draft.subtotal, discount: draft.discount, total: draft.total,
           // pickup, drop-off and return are saved on the main booking only
           trip_type: t?.tripType || null,
-          pickup_location: draft.meetingMode === 'pickup' ? (draft.transfer?.pickup?.label || null) : (draft.meetingPoint || null),
-          meeting_point: draft.meetingMode === 'pickup' ? (draft.transfer?.pickup?.label || null) : (draft.meetingPoint || null),
-          pickup_lat: draft.meetingMode === 'pickup' ? (draft.transfer?.pickup?.lat ?? null) : (draft.meetingLat ?? null),
-          pickup_lng: draft.meetingMode === 'pickup' ? (draft.transfer?.pickup?.lng ?? null) : (draft.meetingLng ?? null),
+          meeting_mode: draft.meetingMode || null,
+          pickup_location: draft.meetingMode === 'pickup' ? (draft.meetingPickup?.label || null) : (draft.meetingMode === 'meet' ? draft.meetingPoint || null : null),
+          meeting_point: draft.meetingMode === 'pickup' ? (draft.meetingPickup?.label || null) : (draft.meetingMode === 'meet' ? draft.meetingPoint || null : null),
+          pickup_lat: draft.meetingMode === 'pickup' ? (draft.meetingPickup?.lat ?? null) : (draft.meetingMode === 'meet' ? draft.meetingLat ?? null : null),
+          pickup_lng: draft.meetingMode === 'pickup' ? (draft.meetingPickup?.lng ?? null) : (draft.meetingMode === 'meet' ? draft.meetingLng ?? null : null),
           pickup_time: draft.meetingMode === 'pickup'
-            ? (draft.transfer?.pickupTime || mainTime) + ':00'
-            : mainTime + ':00',
+            ? (draft.meetingPickupTime || mainTime) + ':00'
+            : draft.meetingMode === 'meet' ? mainTime + ':00' : null,
           return_date: t?.returnDate || null, return_time: t?.returnTime ? t.returnTime + ':00' : null }).select().single();
         if (r.error) throw r.error; mainRow = r.data;
         if (t?.dropoff) { const dr = await supabase.from('booking_dropoffs').insert({ booking_id: mainRow.id, user_id: session.user.id, dropoff_location: t.dropoff.label, dropoff_lat: t.dropoff.lat, dropoff_lng: t.dropoff.lng }); if (dr.error) throw dr.error; }
-        if (draft.items.length) {
-          const itemsResult = await supabase.from('booking_items').insert(draft.items.map((i) => ({ ...i, booking_id: mainRow.id })));
+        const mainItems = draft.items.map((i) => ({ ...i, booking_id: mainRow.id }));
+        if (draft.pickupFee > 0) mainItems.push({ booking_id: mainRow.id, label: 'Host pickup fee', quantity: 1, unit_price: draft.pickupFee, amount: draft.pickupFee });
+        if (mainItems.length) {
+          const itemsResult = await supabase.from('booking_items').insert(mainItems);
           if (itemsResult.error) throw itemsResult.error;
         }
       }
@@ -214,11 +224,12 @@ export default function AddOns({ route, navigation }) {
         const total = lineTotal(c); const end = c.nights > 1 ? addDays(c.date, c.nights - 1) : c.date;
         const r = await supabase.from('bookings').insert({ user_id: session.user.id, listing_id: c.l.id, package_id: pkg.id, parent_booking_id: mainRow.id, guests, ...guestFields, start_date: c.date, end_date: end, nights: c.nights,
           start_time: c.meetingMode === 'pickup' ? (c.pickupTime || c.time) + ':00' : c.time + ':00',
-          pickup_location: c.meetingMode === 'pickup' ? c.pickupPoint?.label || null : c.meetingPoint,
-          pickup_lat: c.meetingMode === 'pickup' ? c.pickupPoint?.lat ?? null : c.meetingLat,
-          pickup_lng: c.meetingMode === 'pickup' ? c.pickupPoint?.lng ?? null : c.meetingLng,
-          pickup_time: c.meetingMode === 'pickup' ? (c.pickupTime || c.time) + ':00' : c.time + ':00',
-          meeting_point: c.meetingMode === 'pickup' ? c.pickupPoint?.label || null : c.meetingPoint,
+          meeting_mode: ['guide', 'activity'].includes(c.l.category) ? c.meetingMode : null,
+          pickup_location: c.meetingMode === 'pickup' ? c.pickupPoint?.label || null : c.meetingMode === 'meet' ? c.meetingPoint : null,
+          pickup_lat: c.meetingMode === 'pickup' ? c.pickupPoint?.lat ?? null : c.meetingMode === 'meet' ? c.meetingLat : null,
+          pickup_lng: c.meetingMode === 'pickup' ? c.pickupPoint?.lng ?? null : c.meetingMode === 'meet' ? c.meetingLng : null,
+          pickup_time: c.meetingMode === 'pickup' ? (c.pickupTime || c.time) + ':00' : c.meetingMode === 'meet' ? c.time + ':00' : null,
+          meeting_point: c.meetingMode === 'pickup' ? c.pickupPoint?.label || null : c.meetingMode === 'meet' ? c.meetingPoint : null,
           contact_phone: contactPhone, contact_email: contactEmail, subtotal: total, total }).select().single();
         if (r.error) throw r.error;
         const itemRows = c.items.map((p) => {
@@ -226,6 +237,8 @@ export default function AddOns({ route, navigation }) {
           return { booking_id: r.data.id, price_id: p.id, label: p.label, quantity, unit_price: p.price,
             amount: Number(p.price) * quantity * (['per_night', 'per_day'].includes(p.unit) ? c.nights : 1) };
         }).filter((item) => item.quantity > 0);
+        const pickup = pickupFee(c);
+        if (pickup > 0) itemRows.push({ booking_id: r.data.id, label: 'Host pickup fee', quantity: 1, unit_price: pickup, amount: pickup });
         if (itemRows.length) {
           const bookingItems = await supabase.from('booking_items').insert(itemRows);
           if (bookingItems.error) throw bookingItems.error;
@@ -289,8 +302,9 @@ export default function AddOns({ route, navigation }) {
                 <View style={{ marginTop: 8 }}>
                   <Muted>Meeting point and time</Muted>
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
-                    <Chip label="Meet at host point" active={c.meetingMode !== 'pickup'} onPress={() => setField(l.id, { meetingMode: 'meet' })} />
+                    <Chip label="Meeting point" active={c.meetingMode === 'meet'} onPress={() => setField(l.id, { meetingMode: 'meet' })} />
                     {c.info?.pickup_from_guest_location && <Chip label="Pickup from my location" active={c.meetingMode === 'pickup'} onPress={() => setField(l.id, { meetingMode: 'pickup' })} />}
+                    <Chip label="I will travel myself" active={c.meetingMode === 'self'} onPress={() => setField(l.id, { meetingMode: 'self' })} />
                   </View>
                   {c.meetingMode === 'pickup'
                     ? <>
@@ -302,8 +316,11 @@ export default function AddOns({ route, navigation }) {
                         {c.info?.pickup_times?.length
                           ? <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>{c.info.pickup_times.map((t) => <Chip key={t} label={`🕒 ${t}`} active={c.pickupTime === t} onPress={() => setField(l.id, { pickupTime: t })} />)}</View>
                           : <TimeField value={c.pickupTime} onChange={(t) => setField(l.id, { pickupTime: t })} />}
+                        <Muted>Host vehicle · one-way pickup fee: {formatMoney(Number(c.info?.pickup_fee) || 0)} per booking</Muted>
                       </>
-                    : <Muted>📍 {c.meetingPoint || 'Host meeting point'} · 🕒 {c.fixed ? c.time : c.time}</Muted>}
+                    : c.meetingMode === 'meet'
+                      ? <Muted>📍 {c.meetingPoint || 'Host meeting point'} · 🕒 {c.time}</Muted>
+                      : <Muted>Travel to the activity yourself. No pickup fee applies.</Muted>}
                 </View>
               )}
               {!!c.optional.length && <View style={{ marginTop: 6 }}>
@@ -326,7 +343,8 @@ export default function AddOns({ route, navigation }) {
 
       <View style={{ margin: 12 }}>
         {problems.map((p, i) => <Text key={i} style={{ color: C.danger, fontWeight: '700', marginBottom: 4 }}>⚠️ {p}</Text>)}
-        {draft && <Text>Main booking: {formatMoney(draft.total)}</Text>}
+        {draft && <Text>Main booking: {formatMoney(draft.total - (draft.pickupFee || 0))}</Text>}
+        {draft?.pickupFee > 0 && <Text>Host pickup fee: {formatMoney(draft.pickupFee)}</Text>}
         {transferPrice > 0 && <Text>Transfer: {formatMoney(transferPrice)}</Text>}
         <Text>Add-ons: {formatMoney(extrasTotal)}</Text>
         <Muted>Transport and pickup are optional; you can book without them.</Muted>
